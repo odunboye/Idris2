@@ -1,4 +1,14 @@
 1/1: Building quote (quote.idr)
+Warning: Main.bad was declared but never defined.
+
+quote:21:1--21:19
+ 17 |     = `(let xfn : Int -> Int
+ 18 |             xfn var = var * 2 in
+ 19 |             xfn ~(IPrimVal EmptyFC (I val)))
+ 20 |
+ 21 | bad : Int -> TTImp
+      ^^^^^^^^^^^^^^^^^^
+
 Error: While processing right hand side of bad. When unifying:
     Int
 and:

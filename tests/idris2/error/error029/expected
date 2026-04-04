@@ -1,4 +1,14 @@
 1/1: Building Issue34 (Issue34.idr)
+Warning: Main.zipWith was declared but never defined.
+
+Issue34:5:1--5:45
+ 1 | data T : Type -> Type where
+ 2 |   Leaf : T a
+ 3 |   Node : Ord a => a -> T a -> T a -> T a
+ 4 |
+ 5 | zipWith : (a -> a -> a) -> T a -> T a -> T a
+     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
 Error: While processing right hand side of zipWith. Multiple solutions found in search of:
     Ord a
 

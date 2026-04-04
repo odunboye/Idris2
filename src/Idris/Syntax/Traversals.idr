@@ -46,6 +46,8 @@ mapPTermM f = goPTerm where
       PLocal fc <$> traverse (traverse goPDecl) xs
                 <*> goPTerm scope
       >>= f
+    goPTerm (POpen fc r scope) =
+      POpen fc <$> goPTerm r <*> goPTerm scope >>= f
     goPTerm (PUpdate fc xs) =
       PUpdate fc <$> goPFieldUpdates xs
       >>= f
@@ -288,13 +290,15 @@ mapPTermM f = goPTerm where
                                <*> pure mn
                                <*> pure ns
                                <*> goMPDecls mps
-    goPDecl (PRecord doc v tot (MkPRecord n nts opts mn fs)) =
-      pure $ PRecord doc v tot !(MkPRecord n <$> traverse goPBinder nts
-                                             <*> pure opts
-                                             <*> pure mn
-                                             <*> goPFields fs)
-    goPDecl (PRecord doc v tot (MkPRecordLater n nts)) =
-      pure $ PRecord doc v tot (MkPRecordLater n !(traverse goPBinder nts))
+    goPDecl (PRecord doc v tot (MkPRecord n nts retTy opts mn fs)) =
+      do nts' <- traverse goPBinder nts
+         retTy' <- traverseOpt goPTerm retTy
+         fs' <- goPFields fs
+         pure $ PRecord doc v tot (MkPRecord n nts' retTy' opts mn fs')
+    goPDecl (PRecord doc v tot (MkPRecordLater n nts retTy)) =
+      do nts' <- traverse goPBinder nts
+         retTy' <- traverseOpt goPTerm retTy
+         pure $ PRecord doc v tot (MkPRecordLater n nts' retTy')
     goPDecl (PFail msg ps) = PFail msg <$> goPDecls ps
     goPDecl (PMutual ps) = PMutual <$> goPDecls ps
     goPDecl (PFixity p) = pure (PFixity p)
@@ -303,6 +307,16 @@ mapPTermM f = goPTerm where
     goPDecl (PRunElabDecl a) = PRunElabDecl <$> goPTerm a
     goPDecl (PDirective d) = pure (PDirective d)
     goPDecl p@(PBuiltin {}) = pure p
+    goPDecl (PPatSyn doc vis n params body bidir) =
+      PPatSyn doc vis n <$> traverse goParam params <*> goPTerm body <*> pure bidir
+      where
+        goParam : (Name, RigCount, PiInfo (PTerm' nm), PTerm' nm) ->
+                  Core (Name, RigCount, PiInfo (PTerm' nm), PTerm' nm)
+        goParam (n, rig, info, ty) = do
+          info' <- traverse goPTerm info
+          ty' <- goPTerm ty
+          pure (n, rig, info', ty')
+    goPDecl (PPatSynSig doc vis n ty) = PPatSynSig doc vis n <$> goPTerm ty
 
     goPTypeDecl : PTypeDeclData' nm -> Core (PTypeDeclData' nm)
     goPTypeDecl (MkPTy n d t) = MkPTy n d <$> goPTerm t
@@ -421,6 +435,8 @@ mapPTerm f = goPTerm where
       = f $ PCase fc (goPFnOpt <$>  opts) (goPTerm x) (goPClause <$> xs)
     goPTerm (PLocal fc xs scope)
       = f $ PLocal fc (map goPDecl <$> xs) (goPTerm scope)
+    goPTerm (POpen fc r scope)
+      = f $ POpen fc (goPTerm r) (goPTerm scope)
     goPTerm (PUpdate fc xs)
       = f $ PUpdate fc (goPFieldUpdate <$> xs)
     goPTerm (PApp fc x y)
@@ -556,11 +572,11 @@ mapPTerm f = goPTerm where
     goPDecl (PImplementation v opts p is cs n ts mn ns mps)
       = PImplementation v opts p (map (map (map goPTerm)) is) (goPairedPTerms cs)
            n (goPTerm <$> ts) mn ns (map (map goPDecl <$>) mps)
-    goPDecl (PRecord doc v tot (MkPRecord n nts opts mn fs))
+    goPDecl (PRecord doc v tot (MkPRecord n nts retTy opts mn fs))
       = PRecord doc v tot
-          (MkPRecord n (map goPBinder nts) opts mn (map (map (map goPTerm)) fs))
-    goPDecl (PRecord doc v tot (MkPRecordLater n nts))
-      = PRecord doc v tot (MkPRecordLater n (goPBinder <$> nts ))
+          (MkPRecord n (map goPBinder nts) (goPTerm <$> retTy) opts mn (map (map (map goPTerm)) fs))
+    goPDecl (PRecord doc v tot (MkPRecordLater n nts retTy))
+      = PRecord doc v tot (MkPRecordLater n (goPBinder <$> nts) (goPTerm <$> retTy))
     goPDecl (PFail msg ps) = PFail msg $ map goPDecl <$> ps
     goPDecl (PMutual ps) = PMutual $ map (map goPDecl) ps
     goPDecl (PFixity p) = PFixity p
@@ -569,6 +585,13 @@ mapPTerm f = goPTerm where
     goPDecl (PRunElabDecl a) = PRunElabDecl $ goPTerm a
     goPDecl (PDirective d) = PDirective d
     goPDecl p@(PBuiltin {}) = p
+    goPDecl (PPatSyn doc vis n params body bidir) =
+      PPatSyn doc vis n (map goParam params) (goPTerm body) bidir
+      where
+        goParam : (Name, RigCount, PiInfo (PTerm' nm), PTerm' nm) ->
+                  (Name, RigCount, PiInfo (PTerm' nm), PTerm' nm)
+        goParam (n, rig, info, ty) = (n, rig, map goPTerm info, goPTerm ty)
+    goPDecl (PPatSynSig doc vis n ty) = PPatSynSig doc vis n (goPTerm ty)
 
     goPBinder : PBinder' nm -> PBinder' nm
     goPBinder (MkPBinder info bind) = MkPBinder (goPiInfo info) (goBasicMultiBinder bind)
@@ -625,6 +648,7 @@ substFC fc = mapPTerm $ \case
   PLet _ x pat nTy nVal scope alts => PLet fc x pat nTy nVal scope alts
   PCase _ opts x xs => PCase fc opts x xs
   PLocal _ xs scope => PLocal fc xs scope
+  POpen _ r scope => POpen fc r scope
   PUpdate _ xs => PUpdate fc xs
   PApp _ x y => PApp fc x y
   PWithApp _ x y => PWithApp fc x y
@@ -642,7 +666,7 @@ substFC fc = mapPTerm $ \case
   PRunElab _ x => PRunElab fc x
   PHole _ bracket holename => PHole fc bracket holename
   PType _ => PType fc
-  PAs _ _ n pattern => PAs fc fc n pattern
+  PAs _ _ n pat => PAs fc fc n pat
   PDotted _ x => PDotted fc x
   PImplicit _ => PImplicit fc
   PInfer _ => PInfer fc

@@ -1,4 +1,13 @@
 1/1: Building Issue3313 (Issue3313.idr)
+Warning: Main.eval was declared but never defined.
+
+Issue3313:4:1--4:35
+ 1 | data Expr : Type -> Type where
+ 2 |     Add : (Integral n) => n -> n -> Expr n
+ 3 |
+ 4 | eval : (Integral n) => Expr n -> n
+     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
 Error: While processing right hand side of eval. Multiple solutions found in search of:
     Integral n
 

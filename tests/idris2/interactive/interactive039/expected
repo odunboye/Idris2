@@ -1,4 +1,14 @@
 1/1: Building CS_Syntax (CS_Syntax.idr)
+Warning: Main.toTest was declared but never defined.
+
+CS_Syntax:16:1--16:21
+ 12 |           | Two Nat
+ 13 |           | Three String Nat
+ 14 |           | Four
+ 15 |
+ 16 | toTest : Nat -> Test
+      ^^^^^^^^^^^^^^^^^^^^
+
 Main> f n = case n of 0 => ?f_rhs_0
                 (S k) => ?f_rhs_1
 Main> g n = (case n of 0 => ?g_rhs_0

@@ -17,6 +17,7 @@ parameters (f : RawImp' nm -> RawImp' nm)
   mapPiInfo Explicit = Explicit
   mapPiInfo AutoImplicit = AutoImplicit
   mapPiInfo (DefImplicit t) = DefImplicit (mapTTImp t)
+  mapPiInfo Irrelevant = Irrelevant
 
   export
   mapImpClause : ImpClause' nm -> ImpClause' nm
@@ -30,7 +31,7 @@ parameters (f : RawImp' nm -> RawImp' nm)
   mapFnOpt Unsafe = Unsafe
   mapFnOpt Inline = Inline
   mapFnOpt NoInline = NoInline
-  mapFnOpt Deprecate = Deprecate
+  mapFnOpt (Deprecate msg) = Deprecate msg
   mapFnOpt TCInline = TCInline
   mapFnOpt (Hint b) = Hint b
   mapFnOpt (GlobalHint b) = GlobalHint b
@@ -41,6 +42,8 @@ parameters (f : RawImp' nm -> RawImp' nm)
   mapFnOpt (Totality treq) = Totality treq
   mapFnOpt Macro = Macro
   mapFnOpt (SpecArgs ns) = SpecArgs ns
+  mapFnOpt Terminating = Terminating
+  mapFnOpt NoCoverage = NoCoverage
 
   export
   mapImpData : ImpData' nm -> ImpData' nm
@@ -50,8 +53,9 @@ parameters (f : RawImp' nm -> RawImp' nm)
 
   export
   mapImpRecord : ImpRecordData nm -> ImpRecordData nm
-  mapImpRecord (MkImpRecord header body)
+  mapImpRecord (MkImpRecord header retTy body)
     = MkImpRecord (map (map (map (map mapTTImp))) header)
+                  (map mapTTImp retTy)
                   (map (map (map (map mapTTImp))) body)
 
   export
@@ -69,6 +73,12 @@ parameters (f : RawImp' nm -> RawImp' nm)
   mapImpDecl (IPragma fc ns g) = IPragma fc ns g
   mapImpDecl (ILog x) = ILog x
   mapImpDecl (IBuiltin fc x n) = IBuiltin fc x n
+  mapImpDecl (IPatSyn fc vis n params body bidir)
+    = IPatSyn fc vis n (map mapParam params) (mapTTImp body) bidir
+    where
+      mapParam : (Name, RigCount, PiInfo (RawImp' nm), RawImp' nm) ->
+                 (Name, RigCount, PiInfo (RawImp' nm), RawImp' nm)
+      mapParam (n, rig, info, ty) = (n, rig, map mapTTImp info, mapTTImp ty)
 
   export
   mapIFieldUpdate : IFieldUpdate' nm -> IFieldUpdate' nm
@@ -115,7 +125,8 @@ parameters (f : RawImp' nm -> RawImp' nm)
   mapTTImp (IUnquote fc t) = f $ IUnquote fc (mapTTImp t)
   mapTTImp (IRunElab fc re t) = f $ IRunElab fc re (mapTTImp t)
   mapTTImp (IPrimVal fc c) = f $ IPrimVal fc c
-  mapTTImp (IType fc) = f $ IType fc
+  mapTTImp (IType fc lvl) = f $ IType fc lvl
+  mapTTImp (ITypeLevel fc expr) = f $ ITypeLevel fc (mapTTImp expr)
   mapTTImp (IHole fc str) = f $ IHole fc str
   mapTTImp (IUnifyLog fc x t) = f $ IUnifyLog fc x (mapTTImp t)
   mapTTImp (Implicit fc bindIfUnsolved) = f $ Implicit fc bindIfUnsolved

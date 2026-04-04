@@ -90,6 +90,7 @@ knownTopics = [
     ("declare.record.projection.clause", Just "Showing the clause of an elaborated projection function"),
     ("declare.type", Nothing),
     ("desugar.idiom", Nothing),
+    ("desugar.open", Nothing),
     ("desugar.failing", Just "Log result of desugaring a `failing' block"),
     ("desugar.fixity", Just "Log result of desugaring a fixity declaration"),
     ("desugar.lhs", Just "Log result of desugaring a left hand side"),
@@ -116,6 +117,7 @@ knownTopics = [
     ("elab.interface", Nothing),
     ("elab.interface.default", Nothing),
     ("elab.local", Nothing),
+    ("elab.patsyn", Nothing),
     ("elab.prune", Nothing),
     ("elab.record", Nothing),
     ("elab.retry", Nothing),
@@ -171,6 +173,8 @@ knownTopics = [
     ("totality.termination.sizechange.inPath", Nothing),
     ("totality.termination.sizechange.isTerminating", Nothing),
     ("totality.termination.sizechange.needsChecking", Nothing),
+    ("totality.productivity", Nothing),
+    ("totality.productivity.calc", Nothing),
     ("transform.lhs", Nothing),
     ("transform.rhs", Nothing),
     ("ttc.read", Nothing),
@@ -207,7 +211,7 @@ helpTopics = show $ vcat $ map helpTopic knownTopics
   helpTopic : (String, Maybe String) -> Doc Void
   helpTopic (str, mblurb)
     = let title = "+" <++> pretty str
-          blurb = maybe [] ((::[]) . indent 2 . reflow) mblurb
+          blurb = maybe (the (List (Doc Void)) []) (\d => [indent 2 (reflow d)]) mblurb
       in vcat (title :: blurb)
 
 public export

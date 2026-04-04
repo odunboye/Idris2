@@ -13,6 +13,46 @@ LOG 0: Type: (%pi RigW Explicit (Just x) String (%pi RigW Explicit (Just y) Stri
 LOG 0: Pretty Type: (x : String) -> (y : String) -> String
 LOG 0: Resolved name: Prelude.Types.Nat
 LOG 0: Constructors: [Prelude.Types.Z, Prelude.Types.S]
+Warning: Main.dummy1 was declared but never defined.
+
+refprims:44:1--44:11
+ 40 |    = do n <- genSym "plus"
+ 41 |         ns <- inCurrentNS n
+ 42 |         fail $ "failed after generating " ++ censorDigits (show ns)
+ 43 |
+ 44 | dummy1 : a
+      ^^^^^^^^^^
+
+Warning: Main.dummy2 was declared but never defined.
+
+refprims:47:1--47:11
+ 43 |
+ 44 | dummy1 : a
+ 45 | dummy1 = %runElab logPrims
+ 46 |
+ 47 | dummy2 : a
+      ^^^^^^^^^^
+
+Warning: Main.dummy3 was declared but never defined.
+
+refprims:50:1--50:11
+ 46 |
+ 47 | dummy2 : a
+ 48 | dummy2 = %runElab logDataCons
+ 49 |
+ 50 | dummy3 : a
+      ^^^^^^^^^^
+
+Warning: Main.dummy4 was declared but never defined.
+
+refprims:53:1--53:11
+ 49 |
+ 50 | dummy3 : a
+ 51 | dummy3 = %runElab logBad
+ 52 |
+ 53 | dummy4 : a
+      ^^^^^^^^^^
+
 Error: While processing right hand side of dummy1. Error during reflection: Not really trying
 
 refprims:45:10--45:27

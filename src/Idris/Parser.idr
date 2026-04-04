@@ -595,6 +595,13 @@ mutual
                   decoratedSymbol fname "|]"
                   pure (t, mns)
            pure (PIdiom (boundToFC fname b) (snd b.val) (fst b.val))
+    <|> do b <- bounds $ do
+                  decoratedSymbol fname "‖"
+                  commit
+                  t <- typeExpr pdef fname indents
+                  decoratedSymbol fname "‖"
+                  pure t
+           pure (PApp (boundToFC fname b) (PRef (boundToFC fname b) (UN $ Basic "Squash")) b.val)
     <|> atom fname
     <|> record_ fname indents
     <|> singlelineStr pdef fname indents
@@ -737,6 +744,22 @@ mutual
            pure (MkPBinderScope b.val scope)
            )
 
+  ||| Irrelevant pi-type: argument is erased at runtime and logically irrelevant
+  ||| BNF:
+  ||| irrelevantPi := '.(' pibindListName ')' '->' typeExpr
+  irrelevantPi : OriginDesc -> IndentInfo -> Rule PTerm
+  irrelevantPi fname indents
+      = NewPi <$> fcBounds (do
+           decoratedSymbol fname ".("
+           commit
+           b <- bounds $ pibindListName fname indents
+           decoratedSymbol fname ")"
+           mustWorkBecause b.bounds "Cannot return an irrelevant argument"
+             $ decoratedSymbol fname "->"
+           scope <- mustWork $ typeExpr pdef fname indents
+           pure (MkPBinderScope (MkPBinder Irrelevant b.val) scope)
+           )
+
   ||| Forall definition that automatically binds the names
   ||| BNF:
   ||| forall_ := 'forall' name (, name)* '.' typeExpr
@@ -774,7 +797,7 @@ mutual
            commit
            switch <- optional (bounds $ decoratedKeyword fname "case")
            case switch of
-             Nothing => continueLamImpossible <|> continueLam
+             Nothing => continueLamImpossible <|> continueLamIrrel <|> continueLam
              Just r  => continueLamCase r
 
      where
@@ -789,6 +812,23 @@ mutual
                  n = MN "lcase" 0 in
              (PLam fcCase top Explicit (PRef fcCase n) (PInfer fcCase) $
                  PCase (virtualiseFC fc) [] (PRef fcCase n) [alt]))
+
+       continueLamIrrel : Rule PTerm
+       continueLamIrrel = do
+           b <- bounds $ do
+               decoratedSymbol fname ".("
+               commit
+               params <- pibindListName fname indents
+               decoratedSymbol fname ")"
+               pure params
+           commitSymbol fname "=>"
+           mustContinue indents Nothing
+           scope <- typeExpr pdef fname indents
+           pure $ foldr (bindIrrelLam b.val.type) scope (forget b.val.names)
+         where
+           bindIrrelLam : PTerm -> WithFC Name -> PTerm -> PTerm
+           bindIrrelLam ty nm sc =
+             PLam nm.fc erased Irrelevant (PRef nm.fc nm.val) ty sc
 
        bindAll : List (RigCount, WithBounds PTerm, PTerm) -> PTerm -> PTerm
        bindAll [] scope = scope
@@ -829,6 +869,16 @@ mutual
 
     letDecl : Rule LetDecl
     letDecl = collectDefs . forget <$> nonEmptyBlock (try . topDecl fname)
+
+  letOpen_ : OriginDesc -> IndentInfo -> Rule PTerm
+  letOpen_ fname indents
+      = do decoratedKeyword fname "let"
+           decoratedKeyword fname "open"
+           commit
+           r <- expr pdef fname indents
+           commitKeyword fname indents "in"
+           scope <- typeExpr pdef fname indents
+           pure (POpen (getPTermLoc r) r scope)
 
   let_ : OriginDesc -> IndentInfo -> Rule PTerm
   let_ fname indents
@@ -1026,6 +1076,7 @@ mutual
   binder fname indents
       = autoImplicitPi fname indents
     <|> defaultImplicitPi fname indents
+    <|> irrelevantPi fname indents
     <|> forall_ fname indents
     <|> implicitPi fname indents
     <|> autobindOp pdef fname indents
@@ -1057,7 +1108,8 @@ mutual
   export
   expr : ParseOpts -> OriginDesc -> IndentInfo -> Rule PTerm
   expr q fname indents
-       = let_ fname indents
+       = letOpen_ fname indents
+     <|> let_ fname indents
      <|> rewrite_ fname indents
      <|> do b <- bounds $
                    do decoratedPragma fname "runElab"
@@ -1135,7 +1187,8 @@ mutual
            pure $ IFnOpt NoInline
     <|> do decoratedPragma fname "deprecate"
            commit
-           pure $ IFnOpt Deprecate
+           msg <- optional simpleStr
+           pure $ IFnOpt (Deprecate msg)
     <|> do decoratedPragma fname "tcinline"
            commit
            pure $ IFnOpt TCInline
@@ -1143,6 +1196,10 @@ mutual
            pure $ IFnOpt ExternFn
     <|> do decoratedPragma fname "macro"
            pure $ IFnOpt Macro
+    <|> do decoratedPragma fname "terminating"
+           pure $ IFnOpt Terminating
+    <|> do decoratedPragma fname "nocoverage"
+           pure $ IFnOpt NoCoverage
     <|> do decoratedPragma fname "spec"
            ns <- sepBy (decoratedSymbol fname ",") name
            pure $ IFnOpt (SpecArgs ns)
@@ -1364,6 +1421,7 @@ dataOpt fname
           pure $ SearchBy det)
   <|> (decorate fname Keyword (exactIdent "external") $> External)
   <|> (decorate fname Keyword (exactIdent "noNewtype") $> NoNewtype)
+  <|> (decorate fname Keyword (exactIdent "noPositivity") $> NoPositivity)
 
 dataOpts : OriginDesc -> EmptyRule (List DataOpt)
 dataOpts fname = option [] $ do
@@ -1560,6 +1618,9 @@ directive
          tot <- totalityOpt fname
          atEnd indents
          pure (DefaultTotality tot)
+  <|> do decoratedPragma fname "safe"
+         atEnd indents
+         pure SafeModule
 
 fix : Rule Fixity
 fix
@@ -1821,6 +1882,11 @@ parameters {auto fname : OriginDesc} {auto indents : IndentInfo}
            params <- pibindListName fname indents
            decoratedSymbol fname "}"
            pure $ MkPBinder info params
+    <|> do decoratedSymbol fname ".("
+           commit
+           params <- pibindListName fname indents
+           decoratedSymbol fname ")"
+           pure $ MkPBinder Irrelevant params
 
   ||| Record parameter, can be either a typed binder or a name
   ||| BNF:
@@ -1839,15 +1905,18 @@ parameters {auto fname : OriginDesc} {auto indents : IndentInfo}
                List PBinder ->
                EmptyRule PDeclNoFC
   recordBody doc vis mbtot col n params
-      = do atEndIndent indents
-           pure (PRecord doc vis mbtot (MkPRecordLater n params))
-    <|> do mustWork $ decoratedKeyword fname "where"
-           opts <- dataOpts fname
-           dcflds <- blockWithOptHeaderAfter col
-                       (\ idt => recordConstructor fname <* atEnd idt)
-                       fieldDecl
-           pure (PRecord doc vis mbtot
-                  (MkPRecord n params opts (fst dcflds) (snd dcflds)))
+      = do -- Optional return type annotation: record Foo params : Type k where ...
+           retTy <- optional (decoratedSymbol fname ":" *> typeExpr pdef fname indents)
+           (do atEndIndent indents
+               pure (PRecord doc vis mbtot (MkPRecordLater n params retTy))
+            <|>
+            do mustWork $ decoratedKeyword fname "where"
+               opts <- dataOpts fname
+               dcflds <- blockWithOptHeaderAfter col
+                           (\ idt => recordConstructor fname <* atEnd idt)
+                           fieldDecl
+               pure (PRecord doc vis mbtot
+                      (MkPRecord n params retTy opts (fst dcflds) (snd dcflds))))
 
   recordDecl : Rule PDeclNoFC
   recordDecl
@@ -1858,6 +1927,31 @@ parameters {auto fname : OriginDesc} {auto indents : IndentInfo}
            n       <- mustWork (decoratedDataTypeName fname)
            paramss <- many (continue indents >> recordParam)
            recordBody doc vis mbtot col n paramss
+
+  ||| Pattern synonym declarations and type signatures.
+  ||| BNF:
+  ||| patSynDecl := 'pattern' name ':' type          (type signature)
+  |||             | 'pattern' name params* '=' term   (definition)
+  patSynDecl : Rule PDeclNoFC
+  patSynDecl
+      = do doc <- optDocumentation fname
+           vis <- visibility fname
+           decorate fname Keyword (exactIdent "pattern")
+           n   <- mustWork (decoratedDataTypeName fname)
+           -- Disambiguate: ':' means type signature, otherwise definition
+           ((do decoratedSymbol fname ":"
+                ty <- mustWork (typeExpr pdef fname indents)
+                pure (PPatSynSig doc vis n ty))
+            <|>
+            (do params <- many patSynParam
+                decoratedSymbol fname "="
+                body  <- mustWork (opExpr pdef fname indents)
+                pure (PPatSyn doc vis n params body False)))
+    where
+      patSynParam : Rule (Name, RigCount, PiInfo PTerm, PTerm)
+      patSynParam
+          = do n <- decoratedSimpleBinderUName fname
+               pure (n, top, Explicit, PInfer EmptyFC)
 
   ||| Parameter blocks
   ||| BNF:
@@ -1919,9 +2013,11 @@ cgDirectiveDecl
 -- Declared at the top
 -- topDecl : OriginDesc -> IndentInfo -> Rule (List PDecl)
 topDecl fname indents
+      -- Pattern synonyms must be checked before anyReservedIdent since 'pattern' is a contextual keyword
+    = fcBounds patSynDecl
       -- Specifically check if the user has attempted to use a reserved identifier to begin their declaration to give improved error messages.
       -- i.e. the claim "String : Type" is a parse error, but the underlying reason may not be clear to new users.
-    = do id <- anyReservedIdent
+  <|> do id <- anyReservedIdent
          the (Rule PDecl) $ fatalLoc id.bounds "Cannot begin a declaration with a reserved identifier"
   <|> fcBounds dataDecl
   <|> fcBounds (PClaim <$> localClaim)
@@ -1981,10 +2077,38 @@ import_ fname indents
                          nsAs <- option (miAsNamespace ns)
                                         (do decorate fname Keyword $ exactIdent "as"
                                             decorate fname Namespace $ mustWork namespaceId)
-                         pure (reexp, ns, nsAs))
+                         spec <- importSpec fname
+                         pure (reexp, ns, nsAs, spec))
          atEnd indents
-         (reexp, ns, nsAs) <- pure b.val
-         pure (MkImport (boundToFC fname b) reexp ns nsAs)
+         (reexp, ns, nsAs, spec) <- pure b.val
+         pure (MkImport (boundToFC fname b) reexp ns nsAs spec)
+  where
+    -- Parse a single name with optional "as" rename
+    importName : Rule (Name, Maybe Name)
+    importName
+        = do n <- name
+             alias <- optional $ do exactIdent "as"
+                                    name
+             pure (n, alias)
+
+    -- Parse import specification: explicit list, hiding, or nothing
+    importSpec : OriginDesc -> EmptyRule ImportSpec
+    importSpec fname
+        = do mexpl <- optional $ do decoratedSymbol fname "("
+                                    names <- sepBy (decoratedSymbol fname ",") importName
+                                    decoratedSymbol fname ")"
+                                    pure (Explicit names)
+             case mexpl of
+                  Just expl => pure expl
+                  Nothing =>
+                    do mhid <- optional $ do exactIdent "hiding"
+                                             decoratedSymbol fname "("
+                                             names <- sepBy (decoratedSymbol fname ",") name
+                                             decoratedSymbol fname ")"
+                                             pure (Hiding names)
+                       case mhid of
+                            Just hid => pure hid
+                            Nothing => pure Unrestricted
 
 export
 progHdr : OriginDesc -> EmptyRule Module

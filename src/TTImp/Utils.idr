@@ -31,7 +31,7 @@ rawImpFromDecl decl = case decl of
     IData fc1 y _ (MkImpLater fc2 n tycon) => [tycon]
     IDef fc1 y ys => getFromClause !ys
     IParameters fc1 ys zs => rawImpFromDecl !zs ++ map getParamTy (forget ys)
-    IRecord fc1 y z _ (MkWithData _ (MkImpRecord header body)) => do
+    IRecord fc1 y z _ (MkWithData _ (MkImpRecord header _ body)) => do
         binder <- header.val
         field <- body.val
         getFromPiInfo binder.val.info ++ [binder.val.boundType] ++ getFromIField field
@@ -42,6 +42,7 @@ rawImpFromDecl decl = case decl of
     IPragma _ _ f => []
     ILog k => []
     IBuiltin {} => []
+    IPatSyn _ _ _ params body _ => body :: concatMap (\(_, _, _, ty) => [ty]) params
   where getParamTy : ImpParameter' RawImp -> RawImp
         getParamTy binder = binder.val.boundType
         getFromClause : ImpClause -> List RawImp
@@ -169,7 +170,8 @@ findBindableNamesQuot env used (ISearch fc depth) = []
 findBindableNamesQuot env used (IAlternative fc x xs) = []
 findBindableNamesQuot env used (IBindVar fc x) = []
 findBindableNamesQuot env used (IPrimVal fc c) = []
-findBindableNamesQuot env used (IType fc) = []
+findBindableNamesQuot env used (IType fc _) = []
+findBindableNamesQuot env used (ITypeLevel fc _) = []
 findBindableNamesQuot env used (IHole fc x) = []
 findBindableNamesQuot env used (Implicit fc bindIfUnsolved) = []
 -- These are the ones I'm not sure about
@@ -335,10 +337,10 @@ mutual
       = IAlternative fc y (map (substNames' bvar bound ps) xs)
   substNames' bvar bound ps (ICoerced fc y)
       = ICoerced fc (substNames' bvar bound ps y)
-  substNames' bvar bound ps (IAs fc nameFC s y pattern)
-      = IAs fc nameFC s y (substNames' bvar bound ps pattern)
-  substNames' bvar bound ps (IMustUnify fc r pattern)
-      = IMustUnify fc r (substNames' bvar bound ps pattern)
+  substNames' bvar bound ps (IAs fc nameFC s y pat)
+      = IAs fc nameFC s y (substNames' bvar bound ps pat)
+  substNames' bvar bound ps (IMustUnify fc r pat)
+      = IMustUnify fc r (substNames' bvar bound ps pat)
   substNames' bvar bound ps (IDelayed fc r t)
       = IDelayed fc r (substNames' bvar bound ps t)
   substNames' bvar bound ps (IDelay fc t)
@@ -436,10 +438,10 @@ mutual
       = IAlternative fc' y (map (substLoc fc') xs)
   substLoc fc' (ICoerced fc y)
       = ICoerced fc' (substLoc fc' y)
-  substLoc fc' (IAs fc nameFC s y pattern)
-      = IAs fc' fc' s y (substLoc fc' pattern)
-  substLoc fc' (IMustUnify fc r pattern)
-      = IMustUnify fc' r (substLoc fc' pattern)
+  substLoc fc' (IAs fc nameFC s y pat)
+      = IAs fc' fc' s y (substLoc fc' pat)
+  substLoc fc' (IMustUnify fc r pat)
+      = IMustUnify fc' r (substLoc fc' pat)
   substLoc fc' (IDelayed fc r t)
       = IDelayed fc' r (substLoc fc' t)
   substLoc fc' (IDelay fc t)

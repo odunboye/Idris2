@@ -1,4 +1,14 @@
 1/1: Building Issue794 (Issue794.idr)
+Warning: Main.snoc was declared but never defined.
+
+Issue794:14:1--14:31
+ 10 | empty : SnocList (x :: xs) -> a
+ 11 | empty Empty impossible
+ 12 |
+ 13 |
+ 14 | snoc : SnocList (x :: xs) -> a
+      ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
 Error: Impossible pattern gives an error:
 Can't solve constraint between: ?_ ++ [?_] and ?x :: ?xs.
 

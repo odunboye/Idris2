@@ -1,4 +1,14 @@
 1/1: Building WithClause (WithClause.idr)
+Warning: Main.pred was declared but never defined.
+
+WithClause:8:1--8:18
+ 4 | isS : (n : Nat) -> Maybe (IsS n)
+ 5 | isS (S n) = Just (S n)
+ 6 | isS _ = Nothing
+ 7 |
+ 8 | pred : Nat -> Nat
+     ^^^^^^^^^^^^^^^^^
+
 Error: While processing left hand side of with block in pred. When unifying:
     IsS (S ?dotTm)
 and:

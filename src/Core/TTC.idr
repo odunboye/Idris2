@@ -142,6 +142,7 @@ TTC t => TTC (PiInfo t) where
   toBuf Explicit = tag 1
   toBuf AutoImplicit = tag 2
   toBuf (DefImplicit r) = do tag 3; toBuf r
+  toBuf Irrelevant = tag 4
 
   fromBuf
       = case !getTag of
@@ -149,6 +150,7 @@ TTC t => TTC (PiInfo t) where
              1 => pure Explicit
              2 => pure AutoImplicit
              3 => do t <- fromBuf; pure (DefImplicit t)
+             4 => pure Irrelevant
              _ => corrupt "PiInfo"
 
 export
@@ -289,6 +291,21 @@ TTC NameType where
              3 => do y <- fromBuf; pure (TyCon y)
              _ => corrupt "NameType"
 
+export
+TTC UnivLevel where
+  toBuf UZero      = tag 0
+  toBuf (UVar n)   = do tag 1; toBuf n
+  toBuf (USucc u)  = do tag 2; toBuf u
+  toBuf (UMax l r) = do tag 3; toBuf l; toBuf r
+
+  fromBuf
+      = case !getTag of
+             0 => pure UZero
+             1 => do n <- fromBuf; pure (UVar n)
+             2 => do u <- fromBuf; pure (USucc u)
+             3 => do l <- fromBuf; r <- fromBuf; pure (UMax l r)
+             _ => corrupt "UnivLevel"
+
 -- Assumption is that it was type safe when we wrote it out, so believe_me
 -- to rebuild proofs is fine.
 -- We're just making up the implicit arguments - this is only fine at run
@@ -334,7 +351,7 @@ mutual
   export
   {vars : _} -> TTC (Term vars) where
     toBuf (Local {name} fc c idx y)
-        = if idx < 243
+        = if idx < 238   -- tags 251-255 reserved for guarded recursion constructors
              then do tag (13 + cast idx)
                      toBuf c
              else do tag 0
@@ -371,6 +388,16 @@ mutual
     toBuf (TForce fc r tm)
         = do tag 8;
              toBuf r; toBuf tm
+    toBuf (TFix fc clk body)
+        = do tag 251; toBuf clk; toBuf body
+    toBuf (TLater fc clk ty)
+        = do tag 252; toBuf clk; toBuf ty
+    toBuf (TNext fc clk val)
+        = do tag 253; toBuf clk; toBuf val
+    toBuf (TTickAbs fc clkVar body)
+        = do tag 254; toBuf clkVar; toBuf body
+    toBuf (TTickApp fc fn clkArg)
+        = do tag 255; toBuf fn; toBuf clkArg
     toBuf (PrimVal fc c)
         = do tag 9;
              toBuf c
@@ -413,6 +440,16 @@ mutual
                12 => do fn <- fromBuf
                         args <- fromBuf
                         pure (apply emptyFC fn args)
+               251 => do clk <- fromBuf; body <- fromBuf
+                         pure (TFix emptyFC clk body)
+               252 => do clk <- fromBuf; ty <- fromBuf
+                         pure (TLater emptyFC clk ty)
+               253 => do clk <- fromBuf; val <- fromBuf
+                         pure (TNext emptyFC clk val)
+               254 => do clkVar <- fromBuf; body <- fromBuf
+                         pure (TTickAbs emptyFC clkVar body)
+               255 => do fn <- fromBuf; clkArg <- fromBuf
+                         pure (TTickApp emptyFC fn clkArg)
                idxp => do c <- fromBuf
                           let idx : Nat = fromInteger (cast (idxp - 13))
                           let Just name = getAt idx vars
@@ -544,6 +581,7 @@ TTC PartialReason where
   toBuf (BadCall xs) = do tag 1; toBuf xs
   toBuf (BadPath xs n) = do tag 2; toBuf xs; toBuf n
   toBuf (RecPath xs) = do tag 3; toBuf xs
+  toBuf (NotProductive xs) = do tag 4; toBuf xs
 
   fromBuf
       = case !getTag of
@@ -555,6 +593,8 @@ TTC PartialReason where
                      pure (BadPath xs n)
              3 => do xs <- fromBuf
                      pure (RecPath xs)
+             4 => do xs <- fromBuf
+                     pure (NotProductive xs)
              _ => corrupt "PartialReason"
 
 export
@@ -990,10 +1030,12 @@ TTC TypeFlags where
   toBuf l
       = do toBuf (uniqueAuto l)
            toBuf (external l)
+           toBuf (noPositivity l)
   fromBuf
       = do u <- fromBuf
            e <- fromBuf
-           pure (MkTypeFlags u e)
+           p <- fromBuf
+           pure (MkTypeFlags u e p)
 
 export
 TTC Def where
@@ -1072,7 +1114,8 @@ TTC TotalReq where
 TTC DefFlag where
   toBuf Inline = tag 2
   toBuf NoInline = tag 13
-  toBuf Deprecate = tag 15
+  toBuf (Deprecate Nothing) = tag 15
+  toBuf (Deprecate (Just msg)) = do tag 16; toBuf msg
   toBuf Invertible = tag 3
   toBuf Overloadable = tag 4
   toBuf TCInline = tag 5
@@ -1083,6 +1126,8 @@ TTC DefFlag where
   toBuf AllGuarded = tag 10
   toBuf (ConType ci) = do tag 11; toBuf ci
   toBuf (Identity x) = do tag 12; toBuf x
+  toBuf Terminating = tag 18
+  toBuf NoCoverage = tag 19
 
   fromBuf
       = case !getTag of
@@ -1098,7 +1143,10 @@ TTC DefFlag where
              11 => do ci <- fromBuf; pure (ConType ci)
              12 => do x <- fromBuf; pure (Identity x)
              13 => pure NoInline
-             15 => pure Deprecate
+             15 => pure (Deprecate Nothing)
+             16 => do msg <- fromBuf; pure (Deprecate (Just msg))
+             18 => pure Terminating
+             19 => pure NoCoverage
              _ => corrupt "DefFlag"
 
 export
@@ -1152,6 +1200,7 @@ TTC GlobalDef where
                  toBuf (invertible gdef)
                  toBuf (noCycles gdef)
                  toBuf (sizeChange gdef)
+                 toBuf (univParams gdef)
 
   fromBuf
       = do cdef <- fromBuf
@@ -1174,12 +1223,13 @@ TTC GlobalDef where
                       inv <- fromBuf
                       c <- fromBuf
                       sc <- fromBuf
+                      uparams <- fromBuf
                       pure (MkGlobalDef loc name ty eargs seargs specargs iargs
                                         mul vars vis
-                                        tot hatch fl refs refsR inv c True def cdef Nothing sc Nothing)
+                                        tot hatch fl refs refsR inv c True def cdef Nothing sc Nothing uparams)
               else pure (MkGlobalDef loc name (Erased loc Placeholder) NatSet.empty NatSet.empty NatSet.empty NatSet.empty
                                      mul Scope.empty (specified Public) unchecked False [] refs refsR
-                                     False False True def cdef Nothing [] Nothing)
+                                     False False True def cdef Nothing [] Nothing [])
 
 export
 TTC Transform where

@@ -85,6 +85,7 @@ data Warning : Type where
      ||| have the documentation for the definition printed with the warning.
      Deprecated : FC -> String -> Maybe (FC, Name) -> Warning
      GenericWarn : FC -> String -> Warning
+     NeverDefined : FC -> Name -> Warning
 
 %name Warning wrn
 
@@ -117,6 +118,9 @@ data Error : Type where
         -- (e.g. pattern match against an empty type).
      LinearUsed : FC -> Nat -> Name -> Error
      LinearMisuse : FC -> Name -> RigCount -> RigCount -> Error
+     ||| An irrelevant-Pi-bound variable was used in a computationally
+     ||| relevant position (e.g. the RHS of a definition).
+     IrrelevantUsed : FC -> Name -> Error
      BorrowPartial : {vars : _} ->
                      FC -> Env Term vars -> Term vars -> Term vars -> Error
      BorrowPartialType : {vars : _} ->
@@ -171,6 +175,9 @@ data Error : Type where
      BadRunElab : {vars : _} ->
                   FC -> Env Term vars -> Term vars -> (description : String) -> Error
      RunElabFail : Error -> Error
+     ||| Universe level inconsistency: the left level must be ≤ the right,
+     ||| but no satisfying assignment exists.
+     UniverseInconsistency : FC -> UnivLevel -> UnivLevel -> (details : String) -> Error
      GenericMsg : FC -> String -> Error
      GenericMsgSol : FC -> (message : String) ->
                            (solutionHeader : String) -> (solutions : List String) -> Error
@@ -198,10 +205,16 @@ data Error : Type where
      FailingDidNotFail : FC -> Error
      FailingWrongError : FC -> String -> List1 Error -> Error
 
+     SafeModuleViolation : FC -> String -> Error
+
      InType : FC -> Name -> Error -> Error
      InCon : WithFC Name -> Error -> Error
      InLHS : FC -> Name -> Error -> Error
      InRHS : FC -> Name -> Error -> Error
+     ||| Raised when type-checking a specific explicit argument fails.
+     ||| Carries the call-site FC, the function being applied (if known),
+     ||| the parameter name from the function's type, and the underlying error.
+     InArg : FC -> Maybe Name -> Name -> Error -> Error
 
      MaybeMisspelling : Error -> List1 String -> Error
      WarningAsError : Warning -> Error
@@ -228,6 +241,7 @@ Show Warning where
     show (ShadowingLocalBindings fc _) = show fc ++ ":Shadowing names"
     show (Deprecated fc name _) = show fc ++ ":Deprecated " ++ name
     show (GenericWarn fc msg) = show fc ++ msg
+    show (NeverDefined fc n) = show fc ++ ":declared but not defined: " ++ show n
 
 
 export
@@ -292,6 +306,8 @@ Show Error where
          "irrelevant"
          "relevant"
          (const "non-linear")
+  show (IrrelevantUsed fc n)
+      = show fc ++ ":Irrelevant variable " ++ show n ++ " used in a relevant position"
   show (BorrowPartial fc env t arg)
       = show fc ++ ":" ++ show t ++ " borrows argument " ++ show arg ++
                    " so must be fully applied"
@@ -367,6 +383,10 @@ Show Error where
   show (BadImplicit fc str) = show fc ++ ":" ++ str ++ " can't be bound here"
   show (BadRunElab fc env script desc) = show fc ++ ":Bad elaborator script " ++ show script ++ " (" ++ desc ++ ")"
   show (RunElabFail e) = "Error during reflection: " ++ show e
+  show (UniverseInconsistency fc l r details)
+      = show fc ++ ":Universe level error: "
+        ++ show l ++ " is not \<= " ++ show r
+        ++ (if details == "" then "" else " (" ++ details ++ ")")
   show (GenericMsg fc str) = show fc ++ ":" ++ str
   show (GenericMsgSol fc msg solutionHeader sols) = show fc ++ ":" ++ msg ++ " \{solutionHeader}: " ++ show sols
   show (TTCError msg) = "Error in TTC file: " ++ show msg
@@ -389,6 +409,8 @@ Show Error where
   show (BadMultiline fc str) = "Invalid multiline string: " ++ str
   show (Timeout str) = "Timeout in " ++ str
 
+  show (SafeModuleViolation _ str) = "Safe module violation: " ++ str
+
   show (FailingDidNotFail _) = "Failing block did not fail"
   show (FailingWrongError fc msg err)
        = show fc ++ ":Failing block failed with the wrong error:\n" ++
@@ -406,6 +428,10 @@ Show Error where
          show err
   show (InRHS fc n err)
        = show fc ++ ":When elaborating right hand side of " ++ show n ++ ":\n" ++
+         show err
+  show (InArg fc fn x err)
+       = show fc ++ ":In argument `" ++ show x ++ "`" ++
+         maybe "" (\n => " of `" ++ show n ++ "`") fn ++ ":\n" ++
          show err
 
   show (MaybeMisspelling err ns)
@@ -429,6 +455,7 @@ getWarningLoc (IncompatibleVisibility loc _ _ _) = loc
 getWarningLoc (ShadowingLocalBindings fc _) = fc
 getWarningLoc (Deprecated fc _ fcAndName) = fromMaybe fc (fst <$> fcAndName)
 getWarningLoc (GenericWarn fc _) = fc
+getWarningLoc (NeverDefined fc _) = fc
 
 export
 getErrorLoc : Error -> Maybe FC
@@ -448,6 +475,7 @@ getErrorLoc (NotTotal loc _ _) = Just loc
 getErrorLoc ImpossibleCase = Nothing
 getErrorLoc (LinearUsed loc _ _) = Just loc
 getErrorLoc (LinearMisuse loc _ _ _) = Just loc
+getErrorLoc (IrrelevantUsed loc _) = Just loc
 getErrorLoc (BorrowPartial loc _ _ _) = Just loc
 getErrorLoc (BorrowPartialType loc _ _) = Just loc
 getErrorLoc (AmbiguousName loc _) = Just loc
@@ -484,6 +512,7 @@ getErrorLoc (BadDotPattern loc _ _ _ _) = Just loc
 getErrorLoc (BadImplicit loc _) = Just loc
 getErrorLoc (BadRunElab loc _ _ _) = Just loc
 getErrorLoc (RunElabFail e) = getErrorLoc e
+getErrorLoc (UniverseInconsistency loc _ _ _) = Just loc
 getErrorLoc (GenericMsg loc _) = Just loc
 getErrorLoc (GenericMsgSol loc _ _ _) = Just loc
 getErrorLoc (TTCError _) = Nothing
@@ -504,10 +533,12 @@ getErrorLoc (BadMultiline loc _) = Just loc
 getErrorLoc (Timeout _) = Nothing
 getErrorLoc (InType _ _ err) = getErrorLoc err
 getErrorLoc (InCon _ err) = getErrorLoc err
+getErrorLoc (SafeModuleViolation loc _) = Just loc
 getErrorLoc (FailingDidNotFail loc) = Just loc
 getErrorLoc (FailingWrongError loc _ _) = Just loc
 getErrorLoc (InLHS _ _ err) = getErrorLoc err
 getErrorLoc (InRHS _ _ err) = getErrorLoc err
+getErrorLoc (InArg _ _ _ err) = getErrorLoc err
 getErrorLoc (MaybeMisspelling err _) = getErrorLoc err
 getErrorLoc (WarningAsError warn) = Just (getWarningLoc warn)
 getErrorLoc (OperatorBindingMismatch loc _ _ _ _ _) = Just loc
@@ -522,6 +553,7 @@ killWarningLoc (ShadowingLocalBindings fc xs) =
     ShadowingLocalBindings emptyFC $ (\(n, _, _) => (n, emptyFC, emptyFC)) <$> xs
 killWarningLoc (Deprecated fc x y) = Deprecated emptyFC x (map ((emptyFC,) . snd) y)
 killWarningLoc (GenericWarn fc x) = GenericWarn emptyFC x
+killWarningLoc (NeverDefined fc n) = NeverDefined emptyFC n
 
 export
 killErrorLoc : Error -> Error
@@ -541,6 +573,7 @@ killErrorLoc ImpossibleCase = ImpossibleCase
 killErrorLoc (NotTotal fc x y) = NotTotal emptyFC x y
 killErrorLoc (LinearUsed fc k x) = LinearUsed emptyFC k x
 killErrorLoc (LinearMisuse fc x y z) = LinearMisuse emptyFC x y z
+killErrorLoc (IrrelevantUsed fc x) = IrrelevantUsed emptyFC x
 killErrorLoc (BorrowPartial fc x y z) = BorrowPartial emptyFC x y z
 killErrorLoc (BorrowPartialType fc x y) = BorrowPartialType emptyFC x y
 killErrorLoc (AmbiguousName fc xs) = AmbiguousName emptyFC xs
@@ -575,6 +608,7 @@ killErrorLoc (BadDotPattern fc x y z w) = BadDotPattern emptyFC x y z w
 killErrorLoc (BadImplicit fc x) = BadImplicit emptyFC x
 killErrorLoc (BadRunElab fc x y description) = BadRunElab emptyFC x y description
 killErrorLoc (RunElabFail e) = RunElabFail $ killErrorLoc e
+killErrorLoc (UniverseInconsistency fc l r d) = UniverseInconsistency emptyFC l r d
 killErrorLoc (GenericMsg fc x) = GenericMsg emptyFC x
 killErrorLoc (GenericMsgSol fc x y z) = GenericMsgSol emptyFC x y z
 killErrorLoc (TTCError x) = TTCError x
@@ -593,12 +627,14 @@ killErrorLoc (UserError x) = UserError x
 killErrorLoc (NoForeignCC fc xs) = NoForeignCC emptyFC xs
 killErrorLoc (BadMultiline fc x) = BadMultiline emptyFC x
 killErrorLoc (Timeout x) = Timeout x
+killErrorLoc (SafeModuleViolation fc x) = SafeModuleViolation emptyFC x
 killErrorLoc (FailingDidNotFail fc) = FailingDidNotFail emptyFC
 killErrorLoc (FailingWrongError fc x errs) = FailingWrongError emptyFC x (map killErrorLoc errs)
 killErrorLoc (InType fc x err) = InType emptyFC x (killErrorLoc err)
 killErrorLoc (InCon x err) = InCon (NoFC x.val) (killErrorLoc err)
 killErrorLoc (InLHS fc x err) = InLHS emptyFC x (killErrorLoc err)
 killErrorLoc (InRHS fc x err) = InRHS emptyFC x (killErrorLoc err)
+killErrorLoc (InArg fc fn x err) = InArg emptyFC fn x (killErrorLoc err)
 killErrorLoc (MaybeMisspelling err xs) = MaybeMisspelling (killErrorLoc err) xs
 killErrorLoc (WarningAsError wrn) = WarningAsError (killWarningLoc wrn)
 killErrorLoc (OperatorBindingMismatch {print} fc expected actual opName rhs candidates)
@@ -881,6 +917,7 @@ namespace PiInfo
   traverse f Implicit = pure Implicit
   traverse f AutoImplicit = pure AutoImplicit
   traverse f (DefImplicit t) = pure (DefImplicit !(f t))
+  traverse f Irrelevant = pure Irrelevant
 
 namespace PiBindData
   export
@@ -912,6 +949,11 @@ mapTermM f = goTerm where
     goTerm (TDelayed fc la d) = f =<< TDelayed fc la <$> goTerm d
     goTerm (TDelay fc la ty arg) = f =<< TDelay fc la <$> goTerm ty <*> goTerm arg
     goTerm (TForce fc la t) = f =<< TForce fc la <$> goTerm t
+    goTerm (TFix fc c b)     = f =<< TFix fc <$> goTerm c <*> goTerm b
+    goTerm (TLater fc c t)   = f =<< TLater fc <$> goTerm c <*> goTerm t
+    goTerm (TNext fc c v)    = f =<< TNext fc <$> goTerm c <*> goTerm v
+    goTerm (TTickAbs fc v b) = f =<< TTickAbs fc <$> goTerm v <*> goTerm b
+    goTerm (TTickApp fc fn a) = f =<< TTickApp fc <$> goTerm fn <*> goTerm a
     goTerm tm@(PrimVal {}) = f tm
     goTerm tm@(Erased {}) = f tm
     goTerm tm@(TType {}) = f tm

@@ -53,12 +53,12 @@ mutual
         = do tag 14; toBuf fc; toBuf m; toBuf y
     toBuf (IBindVar fc y)
         = do tag 15; toBuf fc; toBuf y
-    toBuf (IAs fc nameFC s y pattern)
+    toBuf (IAs fc nameFC s y pat)
         = do tag 16; toBuf fc; toBuf nameFC; toBuf s; toBuf y;
-             toBuf pattern
-    toBuf (IMustUnify fc r pattern)
+             toBuf pat
+    toBuf (IMustUnify fc r pat)
         -- No need to record 'r', it's for type errors only
-        = do tag 17; toBuf fc; toBuf pattern
+        = do tag 17; toBuf fc; toBuf pat
 
     toBuf (IDelayed fc r y)
         = do tag 18; toBuf fc; toBuf r; toBuf y
@@ -80,8 +80,10 @@ mutual
 
     toBuf (IPrimVal fc y)
         = do tag 26; toBuf fc; toBuf y
-    toBuf (IType fc)
-        = do tag 27; toBuf fc
+    toBuf (IType fc lvl)
+        = do tag 27; toBuf fc; toBuf lvl
+    toBuf (ITypeLevel fc expr)
+        = do tag 32; toBuf fc; toBuf expr
     toBuf (IHole fc y)
         = do tag 28; toBuf fc; toBuf y
     toBuf (IUnifyLog fc lvl x) = toBuf x
@@ -145,11 +147,11 @@ mutual
                         pure (IBindVar fc y)
                16 => do fc <- fromBuf; nameFC <- fromBuf
                         side <- fromBuf;
-                        y <- fromBuf; pattern <- fromBuf
-                        pure (IAs fc nameFC side y pattern)
+                        y <- fromBuf; pat <- fromBuf
+                        pure (IAs fc nameFC side y pat)
                17 => do fc <- fromBuf
-                        pattern <- fromBuf
-                        pure (IMustUnify fc UnknownDot pattern)
+                        pat <- fromBuf
+                        pure (IMustUnify fc UnknownDot pat)
 
                18 => do fc <- fromBuf; r <- fromBuf
                         y <- fromBuf
@@ -172,8 +174,7 @@ mutual
 
                26 => do fc <- fromBuf; y <- fromBuf
                         pure (IPrimVal fc y)
-               27 => do fc <- fromBuf
-                        pure (IType fc)
+               27 => do fc <- fromBuf; lvl <- fromBuf; pure (IType fc lvl)
                28 => do fc <- fromBuf; y <- fromBuf
                         pure (IHole fc y)
                29 => do fc <- fromBuf
@@ -186,6 +187,8 @@ mutual
                31 => do fc <- fromBuf; fn <- fromBuf
                         arg <- fromBuf
                         pure (IAutoApp fc fn arg)
+               32 => do fc <- fromBuf; expr <- fromBuf
+                        pure (ITypeLevel fc expr)
                _ => corrupt "RawImp"
 
   export
@@ -270,6 +273,7 @@ mutual
     toBuf UniqueSearch = tag 2
     toBuf External = tag 3
     toBuf NoNewtype = tag 4
+    toBuf NoPositivity = tag 5
 
     fromBuf
         = case !getTag of
@@ -279,6 +283,7 @@ mutual
                2 => pure UniqueSearch
                3 => pure External
                4 => pure NoNewtype
+               5 => pure NoPositivity
                _ => corrupt "DataOpt"
 
   export
@@ -302,12 +307,12 @@ mutual
 
   export
   TTC (ImpRecordData Name) where
-    toBuf (MkImpRecord header body)
-        = do toBuf header; toBuf body;
+    toBuf (MkImpRecord header retTy body)
+        = do toBuf header; toBuf retTy; toBuf body;
 
     fromBuf
-        = do header <- fromBuf; body <- fromBuf;
-             pure (MkImpRecord header body)
+        = do header <- fromBuf; retTy <- fromBuf; body <- fromBuf;
+             pure (MkImpRecord header retTy body)
 
   export
   TTC FnOpt where
@@ -325,8 +330,11 @@ mutual
     toBuf TCInline = tag 11
     toBuf NoInline = tag 12
     toBuf Unsafe = tag 13
-    toBuf Deprecate = tag 14
+    toBuf (Deprecate Nothing) = tag 14
+    toBuf (Deprecate (Just msg)) = do tag 16; toBuf msg
     toBuf (ForeignExport cs) = do tag 15; toBuf cs
+    toBuf Terminating = tag 18
+    toBuf NoCoverage = tag 19
 
     fromBuf
         = case !getTag of
@@ -344,8 +352,11 @@ mutual
                11 => pure TCInline
                12 => pure NoInline
                13 => pure Unsafe
-               14 => pure Deprecate
+               14 => pure (Deprecate Nothing)
+               16 => do msg <- fromBuf; pure (Deprecate (Just msg))
                15 => do cs <- fromBuf; pure (ForeignExport cs)
+               18 => pure Terminating
+               19 => pure NoCoverage
                _ => corrupt "FnOpt"
 
   export
@@ -382,6 +393,8 @@ mutual
         = do tag 8; toBuf n
     toBuf (IBuiltin fc type name)
         = do tag 9; toBuf fc; toBuf type; toBuf name
+    toBuf (IPatSyn fc vis n params body bidir)
+        = do tag 10; toBuf fc; toBuf vis; toBuf n; toBuf params; toBuf body; toBuf bidir
     toBuf (IFail {})
         = pure ()
 
@@ -416,4 +429,7 @@ mutual
                        type <- fromBuf
                        name <- fromBuf
                        pure (IBuiltin fc type name)
+               10 => do fc <- fromBuf; vis <- fromBuf; n <- fromBuf
+                        params <- fromBuf; body <- fromBuf; bidir <- fromBuf
+                        pure (IPatSyn fc vis n params body bidir)
                _ => corrupt "ImpDecl"

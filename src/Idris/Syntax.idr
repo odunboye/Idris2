@@ -99,6 +99,7 @@ mutual
               (alts : List (PClause' nm)) -> PTerm' nm
        PCase : FC -> List (PFnOpt' nm) -> PTerm' nm -> List (PClause' nm) -> PTerm' nm
        PLocal : FC -> List (PDecl' nm) -> (scope : PTerm' nm) -> PTerm' nm
+       POpen  : FC -> PTerm' nm -> PTerm' nm -> PTerm' nm  -- let open r in scope
        PUpdate : FC -> List (PFieldUpdate' nm) -> PTerm' nm
        PApp : FC -> PTerm' nm -> PTerm' nm -> PTerm' nm
        PWithApp : FC -> PTerm' nm -> PTerm' nm -> PTerm' nm
@@ -118,7 +119,7 @@ mutual
        PRunElab : FC -> PTerm' nm -> PTerm' nm
        PHole : FC -> (bracket : Bool) -> (holename : String) -> PTerm' nm
        PType : FC -> PTerm' nm
-       PAs : FC -> (nameFC : FC) -> Name -> (pattern : PTerm' nm) -> PTerm' nm
+       PAs : FC -> (nameFC : FC) -> Name -> (pat : PTerm' nm) -> PTerm' nm
        PDotted : FC -> PTerm' nm -> PTerm' nm
        PImplicit : FC -> PTerm' nm
        PInfer : FC -> PTerm' nm
@@ -174,6 +175,7 @@ mutual
   getPTermLoc (PLet fc _ _ _ _ _ _) = fc
   getPTermLoc (PCase fc _ _ _) = fc
   getPTermLoc (PLocal fc _ _) = fc
+  getPTermLoc (POpen fc _ _) = fc
   getPTermLoc (PUpdate fc _) = fc
   getPTermLoc (PApp fc _ _) = fc
   getPTermLoc (PWithApp fc _ _) = fc
@@ -379,12 +381,14 @@ mutual
   data PRecordDecl' : Type -> Type where
        MkPRecord : (tyname : Name) ->
                    (params : List (PBinder' nm)) ->
+                   (retTy : Maybe (PTerm' nm)) ->
                    (opts : List DataOpt) ->
                    (conName : Maybe (WithDoc $ AddFC Name)) ->
                    (decls : List (PField' nm)) ->
                    PRecordDecl' nm
        MkPRecordLater : (tyname : Name) ->
                         (params : List (PBinder' nm)) ->
+                        (retTy : Maybe (PTerm' nm)) ->
                         PRecordDecl' nm
 
   export
@@ -452,6 +456,7 @@ mutual
        SearchTimeout : Integer -> Directive
        -- There is no nm on Directive
        ForeignImpl : Name -> List PTerm -> Directive
+       SafeModule : Directive
 
   public export
   RecordField' : Type -> Type
@@ -565,7 +570,6 @@ mutual
                  PDeclNoFC' nm
 
        -- TODO: PPostulate
-       -- TODO: POpen (for opening named interfaces)
        ||| PFail is a failing block. The string must appear as a
        ||| substring of the error message raised when checking the block.
        PFail : Maybe String -> List (PDecl' nm) -> PDeclNoFC' nm
@@ -577,6 +581,18 @@ mutual
        PRunElabDecl : PTerm' nm -> PDeclNoFC' nm
        PDirective : Directive -> PDeclNoFC' nm
        PBuiltin : BuiltinType -> Name -> PDeclNoFC' nm
+       PPatSyn : (doc : String) ->
+                 WithDefault Visibility Private ->
+                 Name -> -- pattern name
+                 List (Name, RigCount, PiInfo (PTerm' nm), PTerm' nm) -> -- pattern parameters
+                 PTerm' nm -> -- pattern body
+                 Bool -> -- bidirectional?
+                 PDeclNoFC' nm
+       PPatSynSig : (doc : String) ->
+                    WithDefault Visibility Private ->
+                    Name -> -- pattern name
+                    PTerm' nm -> -- type signature
+                    PDeclNoFC' nm
 
   public export
   PDeclNoFC : Type
@@ -755,21 +771,43 @@ data REPLCmd : Type where
      ImportPackage : String -> REPLCmd
 
 public export
+-- Represents an import specification: explicit list, hiding, or unrestricted
+data ImportSpec : Type where
+  -- Import only these names (with optional renames)
+  Explicit : List (Name, Maybe Name) -> ImportSpec
+  -- Import everything except these names
+  Hiding : List Name -> ImportSpec
+  -- Import everything (default)
+  Unrestricted : ImportSpec
+
+export
+Show ImportSpec where
+  show Unrestricted = ""
+  show (Hiding ns) = "hiding (" ++ showSep ", " (map show ns) ++ ")"
+  show (Explicit ns) = "(" ++ showSep ", " (map showName ns) ++ ")"
+    where
+      showName : (Name, Maybe Name) -> String
+      showName (n, Nothing) = show n
+      showName (n, Just n') = show n ++ " as " ++ show n'
+
+public export
 record Import where
   constructor MkImport
   loc : FC
   reexport : Bool
   path : ModuleIdent
   nameAs : Namespace
+  spec : ImportSpec  -- selective import specification
 
 export
 Show Import where
-  show (MkImport loc reexport path nameAs)
+  show (MkImport loc reexport path nameAs spec)
     = unwords $ catMaybes
       [ Just "import"
       , "public" <$ guard reexport
       , Just (show path)
       , ("as " ++ show nameAs) <$ guard (miAsNamespace path /= nameAs)
+      , let s = show spec in if s == "" then Nothing else Just s
       ]
 
 public export
@@ -832,6 +870,7 @@ parameters {0 nm : Type} (toName : nm -> Name)
   showPBinder d (MkPBinder Explicit bind) = "(\{showBasicMultiBinder bind})"
   showPBinder d (MkPBinder AutoImplicit bind) = "{auto \{showBasicMultiBinder bind}}"
   showPBinder d (MkPBinder (DefImplicit x) bind) = "{default \{showPTerm x} \{ showBasicMultiBinder bind}}"
+  showPBinder d (MkPBinder Irrelevant bind) = ".(\{showBasicMultiBinder bind})"
 
   showPTermPrec d (PRef _ n) = showPrec d (toName n)
   showPTermPrec d (Forall (MkWithData _ (names, scope)))
@@ -857,6 +896,10 @@ parameters {0 nm : Type} (toName : nm -> Name)
         = "{default " ++ showPTermPrec App t ++ " " ++ showCount rig ++ "_ : " ++ showPTermPrec d arg ++ "} -> " ++ showPTermPrec d ret
   showPTermPrec d (PPi _ rig (DefImplicit t) (Just n) arg ret)
         = "{default " ++ showPTermPrec App t ++ " " ++ showCount rig ++ showPrec d n ++ " : " ++ showPTermPrec d arg ++ "} -> " ++ showPTermPrec d ret
+  showPTermPrec d (PPi _ rig Irrelevant Nothing arg ret) -- shouldn't happen
+        = ".(_ : " ++ showPTermPrec d arg ++ ") -> " ++ showPTermPrec d ret
+  showPTermPrec d (PPi _ rig Irrelevant (Just n) arg ret)
+        = ".(" ++ showCount rig ++ showPrec d n ++ " : " ++ showPTermPrec d arg ++ ") -> " ++ showPTermPrec d ret
   showPTermPrec d (PLam _ rig _ n (PImplicit _) sc)
         = "\\" ++ showCount rig ++ showPTermPrec d n ++ " => " ++ showPTermPrec d sc
   showPTermPrec d (PLam _ rig _ n ty sc)
@@ -877,6 +920,8 @@ parameters {0 nm : Type} (toName : nm -> Name)
         showCase (MkImpossible _ lhs) = showPTerm lhs ++ " impossible"
   showPTermPrec d (PLocal _ ds sc) -- We'll never see this when displaying a normal form...
         = "let { << definitions >>  } in " ++ showPTermPrec d sc
+  showPTermPrec d (POpen _ r sc)
+        = "let open " ++ showPTermPrec d r ++ " in " ++ showPTermPrec d sc
   showPTermPrec d (PUpdate _ fs)
         = "record { " ++ showSep ", " (map showUpdate fs) ++ " }"
   showPTermPrec d (PApp _ f a) =
@@ -1007,6 +1052,16 @@ record IFaceInfo where
      -- ^ name, whether a data method, and desugared type (without constraint)
   defaults : List (Name, List ImpClause)
 
+public export
+record PatSynInfo where
+  constructor MkPatSynInfo
+  fc : FC
+  vis : Visibility
+  sig : Maybe RawImp -- optional declared type signature
+  params : List (Name, RigCount, PiInfo RawImp, RawImp) -- pattern parameters
+  body : RawImp -- pattern body
+  bidirectional : Bool -- can be used in expression position?
+
 -- If you update this, update 'extendSyn' in Desugar to keep it up to date
 -- when reading imports
 public export
@@ -1032,6 +1087,10 @@ record SyntaxInfo where
   usingImpl : List (Maybe Name, RawImp)
   startExpr : RawImp
   holeNames : List String -- hole names in the file
+  patSyns : ANameMap PatSynInfo -- pattern synonyms
+  -- Pending type sigs for pattern synonyms declared before their definition.
+  -- Ephemeral: not serialized; folded into PatSynInfo.sig when the body is desugared.
+  patSynSigs : NameMap RawImp
 
 export
 prefixes : SyntaxInfo -> ANameMap (FC, Nat)
@@ -1100,6 +1159,8 @@ initSyntax
                []
                (IVar EmptyFC (UN $ Basic "main"))
                []
+               empty -- patSyns
+               empty -- patSynSigs
 
   where
 
@@ -1204,4 +1265,6 @@ Show PDeclNoFC where
   show (PRunElabDecl {}) = "PRunElabDecl"
   show (PDirective {}) = "PDirective"
   show (PBuiltin {}) = "PBuiltin"
+  show (PPatSyn {}) = "PPatSyn"
+  show (PPatSynSig {}) = "PPatSynSig"
 

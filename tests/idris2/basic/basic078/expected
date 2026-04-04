@@ -1,0 +1,16 @@
+Error: Couldn't parse declaration.
+
+RewriteRule:16:1--16:9
+ 12 | plusZeroRight : (n : Nat) -> n + 0 = n
+ 13 | plusZeroRight 0     = Refl
+ 14 | plusZeroRight (S n) = cong S (plusZeroRight n)
+ 15 |
+ 16 | %rewrite "plusZeroRight"
+      ^^^^^^^^
+
+Error: Undefined name unsafePerformIO. 
+
+(Interactive):1:1--1:1
+ 1 | main
+     
+

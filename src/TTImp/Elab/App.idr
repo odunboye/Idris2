@@ -2,7 +2,9 @@ module TTImp.Elab.App
 
 import Core.Env
 import Core.Metadata
+import Core.Options
 import Core.Unify
+import Core.UnivSolver
 import Core.Value
 
 import Idris.REPL.Opts
@@ -14,6 +16,7 @@ import TTImp.TTImp
 
 import Data.List
 import Data.Maybe
+import Data.SortedMap
 
 import Libraries.Data.List.Extra
 import Libraries.Data.NatSet
@@ -37,10 +40,33 @@ onLHS : ElabMode -> Bool
 onLHS (InLHS _) = True
 onLHS _ = False
 
+-- Replace every UVar name in a closed term with a fresh per-call-site UVar.
+-- This gives each call site independent universe metavariables, enabling
+-- universe polymorphism: e.g. `myId` can be instantiated at different levels
+-- at different call sites without the solver forcing them to agree.
+-- The same old UVar name maps to the same new UVar within one instantiation,
+-- preserving internal consistency of the type.
+-- Freshen universe variables in a type for a new call site.
+-- If the definition has stored univParams, use those; otherwise fall back
+-- to scanning the term for UVar names.
+freshenUVars : {auto c : Ref Ctxt Defs} ->
+               {auto u : Ref UST UState} ->
+               FC -> (storedUParams : List Name) -> Term [] -> Core (Term [])
+freshenUVars fc storedUParams tm =
+    let names = case storedUParams of
+                  [] => nub (collectUVarNamesInTerm tm)
+                  ps => ps
+    in case names of
+      []    => pure tm   -- no UVars: nothing to do
+      _     => do
+        pairs <- traverse (\n => map (n,) (uniVar fc)) names
+        pure (substUnivVarsInTerm (fromList pairs) tm)
+
 -- Get the type of a variable, assuming we haven't found it in the nested
 -- names. Look in the Env first, then the global context.
 getNameType : {vars : _} ->
               {auto c : Ref Ctxt Defs} ->
+              {auto u : Ref UST UState} ->
               {auto m : Ref MD Metadata} ->
               {auto e : Ref EST (EState vars)} ->
               ElabMode ->
@@ -53,6 +79,9 @@ getNameType elabMode rigc env fc x
               do rigSafe rigb rigc
                  let binder = getBinder lv env
                  let bty = binderType binder
+                 case binder of
+                   Pi _ _ Irrelevant _ => throw (IrrelevantUsed fc x)
+                   _ => pure ()
 
                  log "metadata.names" 7 $ "getNameType is adding ↓"
                  addNameType fc x env bty
@@ -72,8 +101,9 @@ getNameType elabMode rigc env fc x
                  [(pname, i, def)] <- lookupCtxtName x (gamma defs)
                       | ns => ambiguousName fc x (map fst ns)
                  checkVisibleNS fc (fullname def) (collapseDefault $ visibility def)
-                 when (not $ onLHS elabMode) $
+                 when (not $ onLHS elabMode) $ do
                    checkDeprecation fc def
+                   checkSafety fc def
                  rigSafe (multiplicity def) rigc
                  let nt = getDefNameType def
 
@@ -88,7 +118,8 @@ getNameType elabMode rigc env fc x
                        $ "getNameType is adding " ++ show decor ++ ": " ++ show def.fullname
                      addSemanticDecorations [(nfc, decor, Just def.fullname)]
 
-                 pure (Ref fc nt (Resolved i), gnf env (embed (type def)))
+                 freshTy <- freshenUVars fc (univParams def) (type def)
+                 pure (Ref fc nt (Resolved i), gnf env (embed freshTy))
   where
     rigSafe : RigCount -> RigCount -> Core ()
     rigSafe lhs rhs = when (lhs < rhs)
@@ -96,15 +127,35 @@ getNameType elabMode rigc env fc x
 
     checkDeprecation : FC -> GlobalDef -> Core ()
     checkDeprecation fc gdef =
-      do when (Deprecate `elem` gdef.flags) $
-           recordWarning $
-             Deprecated fc
-               "\{show gdef.fullname} is deprecated and will be removed in a future version."
-               (Just (fc, gdef.fullname))
+      let defMsg = "\{show gdef.fullname} is deprecated and will be removed in a future version."
+      in case mapMaybe (\case { Deprecate m => Just m; _ => Nothing }) gdef.flags of
+           [] => pure ()
+           (mMsg :: _) =>
+             recordWarning $
+               Deprecated fc
+                 (fromMaybe defMsg mMsg)
+                 (Just (fc, gdef.fullname))
+
+    checkSafety : FC -> GlobalDef -> Core ()
+    checkSafety fc gdef = do
+      opts <- getSession
+      when (safeMode opts) $ do
+        when gdef.isEscapeHatch $
+          throw (SafeModuleViolation fc
+            "\{show gdef.fullname} is marked %unsafe and cannot be called from a safe module")
+        let root = nameRoot gdef.fullname
+        let bannedNames : List String
+            bannedNames = ["believe_me", "prim__believe_me",
+                           "assert_total", "assert_smaller",
+                           "unsafePerformIO"]
+        when (root `elem` bannedNames) $
+          throw (SafeModuleViolation fc
+            "\{show gdef.fullname} is not permitted in a safe module")
 
 -- Get the type of a variable, looking it up in the nested names first.
 getVarType : {vars : _} ->
              {auto c : Ref Ctxt Defs} ->
+             {auto u : Ref UST UState} ->
              {auto m : Ref MD Metadata} ->
              {auto e : Ref EST (EState vars)} ->
              ElabMode ->
@@ -158,6 +209,35 @@ isHole : NF vars -> Bool
 isHole (NApp _ (NMeta {}) _) = True
 isHole _ = False
 
+-- Check if a closure evaluates to the Level type.
+-- We resolve the name to its full name to handle resolved/unresolved forms.
+isLevelClosureFull : {vars : _} -> {auto c : Ref Ctxt Defs} ->
+                     Defs -> Closure vars -> Core Bool
+isLevelClosureFull defs cl
+    = do nf <- evalClosure defs cl
+         case nf of
+           NTCon _ n _ _ => do
+             fn <- toFullNames n
+             pure (nameRoot fn == "Level")
+           _ => pure False
+
+-- Convert a Nat (universe level) to a Level term: 0 -> LZero, n+1 -> LSuc (n)
+natToLevelTerm : {vars : _} -> {auto c : Ref Ctxt Defs} ->
+                 FC -> Env Term vars -> Nat -> Core (Term vars)
+natToLevelTerm fc env Z
+    = do defs <- get Ctxt
+         ns <- lookupCtxtName (UN (Basic "LZero")) (gamma defs)
+         case ns of
+           ((n, _, _) :: _) => pure (Ref fc (DataCon 0 0) n)
+           _ => pure (Erased fc Placeholder)
+natToLevelTerm fc env (S k)
+    = do defs <- get Ctxt
+         ns <- lookupCtxtName (UN (Basic "LSuc")) (gamma defs)
+         inner <- natToLevelTerm fc env k
+         case ns of
+           ((n, _, _) :: _) => pure (App fc (Ref fc (DataCon 1 1) n) inner)
+           _ => pure (Erased fc Placeholder)
+
 mutual
   makeImplicit : {vars : _} ->
                  {auto c : Ref Ctxt Defs} ->
@@ -179,14 +259,24 @@ mutual
                  Core (Term vars, Glued vars)
   makeImplicit rig argRig elabinfo nest env fc tm x aty sc (n, argpos) expargs autoargs namedargs kr expty
       = do defs <- get Ctxt
+           isLvl <- isLevelClosureFull defs aty
            nm <- genMVName x
            empty <- clearDefs defs
            metaty <- quote empty env aty
-           metaval <- metaVar fc argRig env nm metaty
+           metaval <- if isLvl
+                        then do -- Level-typed implicit: fill with a concrete Level
+                                -- term.  The binder is Rig0 so this won't appear
+                                -- at runtime.  The UVar mechanism in Type l handles
+                                -- actual level propagation.  We use LZero as the
+                                -- default; the universe solver resolves the real
+                                -- level through constraints on the UVar.
+                                natToLevelTerm fc env 0
+                        else metaVar fc argRig env nm metaty
            let fntm = App fc tm metaval
            fnty <- sc defs (toClosure defaultOpts env metaval)
-           when (bindingVars elabinfo) $ update EST $
-             addBindIfUnsolved nm (getLoc (getFn tm)) argRig Implicit env metaval metaty
+           when (not isLvl && bindingVars elabinfo) $ update EST $
+             addBindIfUnsolved nm (getLoc (getFn tm)) argRig
+               (if inIrrelevantPi elabinfo then Irrelevant else Implicit) env metaval metaty
            checkAppWith rig elabinfo nest env fc
                         fntm fnty (n, 1 + argpos) expargs autoargs namedargs kr expty
 
@@ -328,7 +418,8 @@ mutual
   needsDelayLHS (IAs _ _ _ _ t) = needsDelayLHS t
   needsDelayLHS (ISearch {}) = pure True
   needsDelayLHS (IPrimVal {}) = pure True
-  needsDelayLHS (IType _) = pure True
+  needsDelayLHS (IType _ _) = pure True
+  needsDelayLHS (ITypeLevel _ _) = pure True
   needsDelayLHS (IWithUnambigNames _ _ t) = needsDelayLHS t
   needsDelayLHS _ = pure False
 
@@ -718,6 +809,17 @@ mutual
                Just ((_, arg), namedargs') =>
                      checkRestApp rig argRig elabinfo nest env fc
                                   tm x aty sc argdata arg expargs autoargs namedargs' kr expty
+  -- Irrelevant Pi: consume next explicit argument at erased rig
+  checkAppWith' rig elabinfo nest env fc tm (NBind tfc x (Pi _ rigb Irrelevant aty) sc)
+               argdata (arg :: expargs') autoargs namedargs kr expty
+     = do let argRig = rig |*| rigb
+              elabinfo' = record { inIrrelevantPi = True } elabinfo
+          checkRestApp rig argRig elabinfo' nest env fc
+                       tm x aty sc argdata arg expargs' autoargs namedargs kr expty
+  -- Irrelevant Pi with no explicit args: auto-insert erased metavar
+  checkAppWith' rig elabinfo nest env fc tm (NBind tfc x (Pi _ rigb Irrelevant aty) sc)
+               argdata [] autoargs namedargs kr expty
+     = makeImplicit rig erased elabinfo nest env fc tm x aty sc argdata [] autoargs namedargs kr expty
   -- Invent a function type if we have extra explicit arguments but type is further unknown
   checkAppWith' {vars} rig elabinfo nest env fc tm ty (n, argpos) (arg :: expargs) autoargs namedargs kr expty
       = -- Invent a function type,  and hope that we'll know enough to solve it

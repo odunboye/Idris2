@@ -1,5 +1,15 @@
 1/1: Building Test (Test.idr)
 2/2: Building Import (Import.idr)
+Warning: Import.(~:>) was declared but never defined.
+
+Import:10:1--10:29
+ 06 |
+ 07 | (|>) : (s : HasComp x) => {0 a, b, c : x} -> a ~> b -> b ~> c -> a ~> c
+ 08 | a |> b = comp s a b
+ 09 |
+ 10 | (~:>) : Type -> Type -> Type
+      ^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
 Error: Unknown operator '~:>'
 
 Import:11:3--11:6
@@ -11,6 +21,12 @@ Import:11:3--11:6
         ^^^
 
 1/3: Building Prefix (Prefix.idr)
+Warning: Prefix.test was declared but never defined.
+
+Prefix:10:1--11:41
+ 10 | export
+ 11 | test : Either (!! a) (!! b) -> !! (a, b)
+
 Error: While processing right hand side of test. When unifying:
     Either ((!!) a) ((!!) b)
 and:

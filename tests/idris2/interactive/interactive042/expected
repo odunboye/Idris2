@@ -26,6 +26,12 @@ help : Vect (S (plus {n:1} m)) a
 Main> 
 Bye for now!
 1/1: Building Issue35-2 (Issue35-2.idr)
+Warning: Main.f was declared but never defined.
+
+Issue35-2:1:1--1:48
+ 1 | f : { a, b : Type } -> Either a b -> Either b a
+     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
 Error: While processing right hand side of f. When unifying:
     Either b b
 and:
@@ -38,6 +44,12 @@ Issue35-2:2:13--2:14
                  ^
 
 1/1: Building Issue35-2 (Issue35-2.idr)
+Warning: Main.f was declared but never defined.
+
+Issue35-2:1:1--1:48
+ 1 | f : { a, b : Type } -> Either a b -> Either b a
+     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
 Error: While processing right hand side of f. When unifying:
     Either b {b:1}
 and:
@@ -50,6 +62,12 @@ Issue35-2:2:13--2:14
                  ^
 
 1/1: Building Issue35-2 (Issue35-2.idr)
+Warning: Main.f was declared but never defined.
+
+Issue35-2:1:1--1:48
+ 1 | f : { a, b : Type } -> Either a b -> Either b a
+     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
 Error: While processing right hand side of f. When unifying:
     Prelude.Either b {b:1}
 and:

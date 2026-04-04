@@ -1,4 +1,10 @@
 1/1: Building dupdup (dupdup.idr)
+Warning: Main.dupLinear was declared but never defined.
+
+dupdup:1:1--1:32
+ 1 | dupLinear : (1 x : a) -> (a, a)
+     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
 Error: While processing right hand side of dupLinear. Trying to use linear name x in non-linear context.
 
 dupdup:2:24--2:32

@@ -56,10 +56,11 @@ record TypeFlags where
   constructor MkTypeFlags
   uniqueAuto : Bool  -- should 'auto' implicits check for uniqueness
   external : Bool -- defined externally (e.g. in a C or Scheme library)
+  noPositivity : Bool -- skip positivity checking
 
 export
 defaultFlags : TypeFlags
-defaultFlags = MkTypeFlags False False
+defaultFlags = MkTypeFlags False False False
 
 public export
 record HoleFlags where
@@ -204,8 +205,8 @@ public export
 data DefFlag
     = Inline
     | NoInline
-    | ||| A definition has been marked as deprecated
-      Deprecate
+    | ||| A definition has been marked as deprecated, with an optional custom message
+      Deprecate (Maybe String)
     | Invertible -- assume safe to cancel arguments in unification
     | Overloadable -- allow ad-hoc overloads
     | TCInline -- always inline before totality checking
@@ -233,13 +234,17 @@ data DefFlag
     | Identity Nat
          -- Is it the identity function at runtime?
          -- The nat represents which argument the function evaluates to
+    | Terminating
+         -- Skip termination checking for this definition (like assert_total)
+    | NoCoverage
+         -- Skip coverage checking for this definition
 %name DefFlag dflag
 
 export
 Eq DefFlag where
     (==) Inline Inline = True
     (==) NoInline NoInline = True
-    (==) Deprecate Deprecate = True
+    (==) (Deprecate x) (Deprecate y) = x == y
     (==) Invertible Invertible = True
     (==) Overloadable Overloadable = True
     (==) TCInline TCInline = True
@@ -250,13 +255,16 @@ Eq DefFlag where
     (==) AllGuarded AllGuarded = True
     (==) (ConType x) (ConType y) = x == y
     (==) (Identity x) (Identity y) = x == y
+    (==) Terminating Terminating = True
+    (==) NoCoverage NoCoverage = True
     (==) _ _ = False
 
 export
 Show DefFlag where
   show Inline = "inline"
   show NoInline = "noinline"
-  show Deprecate = "deprecate"
+  show (Deprecate Nothing) = "deprecate"
+  show (Deprecate (Just m)) = "deprecate \{show m}"
   show Invertible = "invertible"
   show Overloadable = "overloadable"
   show TCInline = "tcinline"
@@ -267,6 +275,8 @@ Show DefFlag where
   show AllGuarded = "allguarded"
   show (ConType ci) = "contype " ++ show ci
   show (Identity x) = "identity " ++ show x
+  show Terminating = "terminating"
+  show NoCoverage = "nocoverage"
 
 public export
 record SCCall where
@@ -330,6 +340,8 @@ record GlobalDef where
   namedcompexpr : Maybe NamedDef
   sizeChange : List SCCall
   schemeExpr : Maybe (SchemeMode, SchemeObj Write)
+  univParams : List Name -- universe level parameters (UVar names) for
+                         -- universe-polymorphic definitions
 
 export
 getDefNameType : GlobalDef -> NameType

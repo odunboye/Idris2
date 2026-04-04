@@ -1,4 +1,32 @@
 1/1: Building Main (Main.idr)
+Warning: Main.f was declared but never defined.
+
+Main:3:1--3:22
+ 1 | data X = X1 | X2
+ 2 |
+ 3 | f : (0 _ : X) -> Void
+     ^^^^^^^^^^^^^^^^^^^^^
+
+Warning: Main.g was declared but never defined.
+
+Main:6:1--6:22
+ 2 |
+ 3 | f : (0 _ : X) -> Void
+ 4 | f X1 impossible
+ 5 |
+ 6 | g : (0 _ : X) -> Void
+     ^^^^^^^^^^^^^^^^^^^^^
+
+Warning: Main.h was declared but never defined.
+
+Main:13:1--13:22
+ 09 |
+ 10 |
+ 11 | data Y = Y1 Void | Y2
+ 12 |
+ 13 | h : (0 _ : Y) -> Void
+      ^^^^^^^^^^^^^^^^^^^^^
+
 Error: Impossible pattern gives an error:
 Can't match on X1 (Erased argument).
 
@@ -32,6 +60,16 @@ Main:14:4--14:8
          ^^^^
 
 1/1: Building Issue1800 (Issue1800.idr)
+Warning: Main.mycase was declared but never defined.
+
+Issue1800:16:1--16:89
+ 12 |
+ 13 | Example : List String
+ 14 | Example = ["String1", "LongerString", "LastString"]
+ 15 |
+ 16 | mycase : {0 s : String} -> (0 prf : s `Elem` Example) -> (single : Singleton prf) -> Nat
+      ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
 Error: Impossible pattern gives an error:
 Can't match on ?search [no locals in scope] (Erased argument).
 
@@ -44,6 +82,15 @@ Issue1800:19:8--19:15
              ^^^^^^^
 
 1/1: Building Issue1800Shrinked (Issue1800Shrinked.idr)
+Warning: Main.view was declared but never defined.
+
+Issue1800Shrinked:4:1--4:22
+ 1 | data View : Nat -> Type where
+ 2 |   Plus : (k, l : Nat) -> View (k + l)
+ 3 |
+ 4 | view : View m -> Void
+     ^^^^^^^^^^^^^^^^^^^^^
+
 Error: Impossible pattern gives an error:
 Can't match on 0 (Erased argument).
 

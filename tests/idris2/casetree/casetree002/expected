@@ -63,3 +63,13 @@ Issue1079:12:7--12:18
  12 |     | _ => pure 5
             ^^^^^^^^^^^
 
+Warning: Main.f was declared but never defined.
+
+Issue1079:7:1--7:28
+ 3 | g3 : (Nat, Nat) -> Nat
+ 4 | g3 (x, y) = x
+ 5 | g3 _ = 6
+ 6 |
+ 7 | f : Monad m => m (Nat, Nat)
+     ^^^^^^^^^^^^^^^^^^^^^^^^^^^
+

@@ -381,7 +381,9 @@ mutual
   toPTerm p (ICoerced fc tm) = toPTerm p tm
   toPTerm p (IPrimVal fc c) = pure (PPrimVal fc c)
   toPTerm p (IHole fc str) = pure (PHole fc False str)
-  toPTerm p (IType fc) = pure (PType fc)
+  toPTerm p (IType fc Nothing)  = pure (PType fc)
+  toPTerm p (IType fc (Just k)) = pure $ PApp fc (PType fc) (PPrimVal fc (BI (natToInteger k)))
+  toPTerm p (ITypeLevel fc expr) = pure $ PApp fc (PType fc) !(toPTerm argPrec expr)
   toPTerm p (IBindVar fc nm)
     = pure (PRef fc (MkKindedName (Just Bound) nm nm))
   toPTerm p (IBindHere fc _ tm) = toPTerm p tm
@@ -525,11 +527,11 @@ mutual
                     type' <- toPTerm startPrec binder.val.boundType
                     pure (MkFullBinder info' binder.rig binder.name type')) ps
            pure (Just (MkFCVal fc (PParameters (Right args) (catMaybes ds'))))
-  toPDecl (IRecord fc _ vis mbtot (MkWithData _ $ MkImpRecord header body))
+  toPDecl (IRecord fc _ vis mbtot (MkWithData _ $ MkImpRecord header _ body))
       = do ps' <- traverse (traverse (traverse (toPTerm startPrec))) header.val
            fs' <- traverse toPField body.val
            pure (Just (MkFCVal fc $ PRecord "" vis mbtot
-                          (MkPRecord header.name.val (map toBinder ps') body.opts (Just (AddDef body.name)) fs')))
+                          (MkPRecord header.name.val (map toBinder ps') Nothing body.opts (Just (AddDef body.name)) fs')))
            where
              toBinder : ImpParameter' (PTerm' KindedName) -> PBinder' KindedName
              toBinder binder
@@ -550,6 +552,7 @@ mutual
   toPDecl (IPragma {}) = pure Nothing
   toPDecl (ILog _) = pure Nothing
   toPDecl (IBuiltin fc type name) = pure $ Just $ MkFCVal fc $ PBuiltin type name
+  toPDecl (IPatSyn {}) = pure Nothing
 
 export
 cleanPTerm : {auto c : Ref Ctxt Defs} ->

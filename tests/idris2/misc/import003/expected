@@ -1,4 +1,10 @@
 1/2: Building A (A.idr)
+Warning: A.defA was declared but never defined.
+
+A:3:1--4:18
+ 3 | public export
+ 4 | defA : Int -> Int
+
 2/2: Building B (B.idr)
 B> 1 hole: A.defA : Int -> Int
 B> Bye for now!

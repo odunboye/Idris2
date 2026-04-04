@@ -4,6 +4,7 @@ import Core.Case.CaseTree
 import Core.Context.Log
 import Core.Env
 import Core.Normalise
+import Core.UnivSolver
 import Core.Value
 
 import TTImp.TTImp
@@ -308,7 +309,17 @@ mutual
   unelabTy' umode nest env (Erased fc (Dotted t))
     = unelabTy' umode nest env t
   unelabTy' umode nest env (Erased fc _) = pure (Implicit fc True, gErased fc)
-  unelabTy' umode nest env (TType fc _) = pure (IType fc, gType fc (MN "top" 0))
+  unelabTy' umode nest env (TType fc u) =
+    let levelDisp = case u of
+                      UZero    => Nothing  -- Type 0 displays as just Type
+                      UVar _   => Nothing  -- polymorphic level: display as Type
+                      _        => Just (concreteLevel u)  -- concrete > 0: show it
+    in pure (IType fc levelDisp, gType fc (UVar (MN "top" 0)))
+  unelabTy' umode nest env (TFix fc _ _) = pure (Implicit fc True, gErased fc)
+  unelabTy' umode nest env (TLater fc _ _) = pure (Implicit fc True, gErased fc)
+  unelabTy' umode nest env (TNext fc _ _) = pure (Implicit fc True, gErased fc)
+  unelabTy' umode nest env (TTickAbs fc _ _) = pure (Implicit fc True, gErased fc)
+  unelabTy' umode nest env (TTickApp fc _ _) = pure (Implicit fc True, gErased fc)
 
   unelabPi : {vars : _} ->
              {auto c : Ref Ctxt Defs} ->
@@ -322,6 +333,7 @@ mutual
   unelabPi umode nest env (DefImplicit t)
       = do (t', _) <- unelabTy umode nest env t
            pure (DefImplicit t')
+  unelabPi umode nest env Irrelevant = pure Irrelevant
 
   unelabBinder : {vars : _} ->
                  {auto c : Ref Ctxt Defs} ->
@@ -349,7 +361,7 @@ mutual
                        else if rig /= top || isDefImp p
                                then Just (UN Underscore)
                                else Nothing
-           pure (IPi fc rig p' nm ty' sc, gType fc (MN "top" 0))
+           pure (IPi fc rig p' nm ty' sc, gType fc (UVar (MN "top" 0)))
     where
       isNoSugar : UnelabMode -> Bool
       isNoSugar (NoSugar _) = True
@@ -367,7 +379,7 @@ mutual
                     gnf env (Bind fc x (PLet fc' rig val ty) scty))
   unelabBinder umode nest fc env x (PVTy _ rig ty) sctm sc scty
       = do (ty', _) <- unelabTy umode nest env ty
-           pure (sc, gType fc (MN "top" 0))
+           pure (sc, gType fc (UVar (MN "top" 0)))
 
 export
 unelabNoSugar : {vars : _} ->

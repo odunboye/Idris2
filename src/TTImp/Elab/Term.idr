@@ -5,6 +5,7 @@ import Libraries.Data.UserNameMap
 import Core.Env
 import Core.Metadata
 import Core.UnifyState
+import Core.UnivSolver
 import Core.Value
 
 import Idris.REPL.Opts
@@ -64,6 +65,13 @@ insertImpLam {vars} env tm (Just ty) = bindLam tm ty
                  | Nothing => pure Nothing
              pure $ Just (ILam fc c (DefImplicit (Implicit fc False))
                                     (Just n') (Implicit fc False) sc')
+    bindLamTm tm@(ILam _ _ Irrelevant _ _ _) (Bind fc n (Pi _ _ Irrelevant _) sc)
+        = pure (Just tm)
+    bindLamTm tm (Bind fc n (Pi _ c Irrelevant ty) sc)
+        = do n' <- genVarName (nameRoot n)
+             Just sc' <- bindLamTm tm sc
+                 | Nothing => pure Nothing
+             pure $ Just (ILam fc c Irrelevant (Just n') (Implicit fc False) sc')
     bindLamTm tm exp
         = case getFn exp of
                Ref _ Func _ => pure Nothing -- might still be implicit
@@ -95,6 +103,12 @@ insertImpLam {vars} env tm (Just ty) = bindLam tm ty
              sc' <- bindLamNF tm sctm
              pure $ ILam fc c (DefImplicit (Implicit fc False))
                               (Just n') (Implicit fc False) sc'
+    bindLamNF tm (NBind fc n (Pi _ c Irrelevant ty) sc)
+        = do defs <- get Ctxt
+             n' <- genVarName (nameRoot n)
+             sctm <- sc defs (toClosure defaultOpts env (Ref fc Bound n'))
+             sc' <- bindLamNF tm sctm
+             pure $ ILam fc c Irrelevant (Just n') (Implicit fc False) sc'
     bindLamNF tm sc = pure tm
 
     bindLam : RawImp -> Glued vars -> Core RawImp
@@ -106,6 +120,24 @@ insertImpLam {vars} env tm (Just ty) = bindLam tm ty
                        bindLamNF tm nf
              pure tm'
 insertImpLam env tm _ = pure tm
+
+-- Convert a surface-syntax level expression into a UnivLevel.
+-- Handles: lzero, lsuc e, lmax a b, numeric literals, and name variables.
+rawImpToUnivLevel : RawImp -> Maybe UnivLevel
+rawImpToUnivLevel (IVar _ n)
+    = case nameRoot n of
+        "lzero" => Just UZero
+        _       => Just (UVar n)
+rawImpToUnivLevel (IApp _ (IVar _ fn) arg)
+    = case nameRoot fn of
+        "lsuc" => USucc <$> rawImpToUnivLevel arg
+        _      => Nothing
+rawImpToUnivLevel (IApp _ (IApp _ (IVar _ fn) a) b)
+    = case nameRoot fn of
+        "lmax" => [| UMax (rawImpToUnivLevel a) (rawImpToUnivLevel b) |]
+        _      => Nothing
+rawImpToUnivLevel (IPrimVal _ (BI n)) = Just (natToLevel (integerToNat n))
+rawImpToUnivLevel _ = Nothing
 
 -- Main driver for checking terms, after implicits have been added.
 -- Implements 'checkImp' in TTImp.Elab.Check
@@ -130,6 +162,7 @@ checkTerm rig elabinfo nest env (IPi fc r p Nothing argTy retTy) exp
                    Implicit => genVarName "impArg"
                    AutoImplicit => genVarName "conArg"
                    (DefImplicit _) => genVarName "defArg"
+                   Irrelevant => genVarName "irrArg"
          checkPi rig elabinfo nest env fc r p n argTy retTy exp
 checkTerm rig elabinfo nest env (IPi fc r p (Just (UN Underscore)) argTy retTy) exp
     = checkTerm rig elabinfo nest env (IPi fc r p Nothing argTy retTy) exp
@@ -205,9 +238,35 @@ checkTerm rig elabinfo nest env (IRunElab fc re tm) exp
 checkTerm {vars} rig elabinfo nest env (IPrimVal fc c) exp
     = do let (cval, cty) = checkPrim {vars} fc c
          checkExp rig elabinfo env fc cval (gnf env cty) exp
-checkTerm rig elabinfo nest env (IType fc) exp
+checkTerm rig elabinfo nest env (IType fc Nothing) exp
     = do u <- uniVar fc
-         checkExp rig elabinfo env fc (TType fc u) (gType fc u) exp
+         checkExp rig elabinfo env fc (TType fc u) (gType fc (USucc u)) exp
+checkTerm rig elabinfo nest env (IType fc (Just k)) exp
+    = do let u = natToLevel k
+         -- Universe hierarchy enforcement: Type k : Type (k+1).
+         -- When the expected type is a concrete Type j, reject if j ≤ k.
+         case exp of
+           Just gexpty => do
+             expNF <- getNF gexpty
+             case expNF of
+               NType _ ul =>
+                 when (isConcrete ul) $
+                   case leqUnivLevel (USucc u) ul of
+                     Just False =>
+                       throw (GenericMsg fc
+                         ("Universe level error: Type " ++ show k ++
+                          " has type Type " ++ show (k + 1) ++
+                          ", which is not compatible with the expected type Type " ++
+                          show (concreteLevel ul)))
+                     _ => pure ()
+               _ => pure ()
+           Nothing => pure ()
+         checkExp rig elabinfo env fc (TType fc u) (gType fc (USucc u)) exp
+checkTerm rig elabinfo nest env (ITypeLevel fc expr) exp
+    = case rawImpToUnivLevel expr of
+        Just ul => checkExp rig elabinfo env fc (TType fc ul) (gType fc (USucc ul)) exp
+        Nothing => throw (GenericMsg fc
+            "Universe level must be built from lzero, lsuc, lmax, or a level variable")
 checkTerm rig elabinfo nest env (IHole fc str) exp
     = checkHole rig elabinfo nest env fc (Basic str) exp
 checkTerm rig elabinfo nest env (IUnifyLog fc lvl tm) exp

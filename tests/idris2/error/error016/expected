@@ -1,4 +1,14 @@
 1/1: Building Issue1230 (Issue1230.idr)
+Warning: Main.mkRec2 was declared but never defined.
+
+Issue1230:8:1--8:11
+ 4 |
+ 5 | myRec1 : R
+ 6 | myRec1 = MkR 3
+ 7 |
+ 8 | mkRec2 : R
+     ^^^^^^^^^^
+
 Error: No type declaration for Main.myRec2.
 
 Issue1230:9:1--9:15

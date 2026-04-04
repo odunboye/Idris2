@@ -226,7 +226,11 @@ mutual
                           pure (IPrimVal fc' t')
                (UN (Basic "IType"), [fc])
                     => do fc' <- reify defs !(evalClosure defs fc)
-                          pure (IType fc')
+                          pure (IType fc' Nothing)
+               (UN (Basic "ITypeLevel"), [fc, expr])
+                    => do fc' <- reify defs !(evalClosure defs fc)
+                          expr' <- reify defs !(evalClosure defs expr)
+                          pure (ITypeLevel fc' expr')
                (UN (Basic "IHole"), [fc, n])
                     => do fc' <- reify defs !(evalClosure defs fc)
                           n' <- reify defs !(evalClosure defs n)
@@ -279,7 +283,11 @@ mutual
                (UN (Basic "Inline"), _) => pure Inline
                (UN (Basic "Unsafe"), _) => pure Unsafe
                (UN (Basic "NoInline"), _) => pure NoInline
-               (UN (Basic "Deprecate"), _) => pure Deprecate
+               (UN (Basic "Deprecate"), args) =>
+                 do msg <- case args of
+                              [(_, x)] => Just <$> reify defs !(evalClosure defs x)
+                              _ => pure Nothing
+                    pure (Deprecate msg)
                (UN (Basic "TCInline"), _) => pure TCInline
                (UN (Basic "Hint"), [(_, x)])
                     => do x' <- reify defs !(evalClosure defs x)
@@ -302,6 +310,8 @@ mutual
                (UN (Basic "SpecArgs"), [(_, x)])
                     => do x' <- reify defs !(evalClosure defs x)
                           pure (SpecArgs x')
+               (UN (Basic "Terminating"), _) => pure Terminating
+               (UN (Basic "NoCoverage"), _) => pure NoCoverage
                _ => cantReify val "FnOpt"
     reify defs val = cantReify val "FnOpt"
 
@@ -328,6 +338,7 @@ mutual
                (UN (Basic "UniqueSearch"), _) => pure UniqueSearch
                (UN (Basic "External"), _) => pure External
                (UN (Basic "NoNewtype"), _) => pure NoNewtype
+               (UN (Basic "NoPositivity"), _) => pure NoPositivity
                _ => cantReify val "DataOpt"
     reify defs val = cantReify val "DataOpt"
 
@@ -376,6 +387,7 @@ mutual
                           conName <- reify defs !(evalClosure defs z)
                           fields <- reify defs !(evalClosure defs a)
                           pure (Mk [fc] $ MkImpRecord (Mk [NoFC tyName] (map fromOldParams params))
+                                                      Nothing
                                                       (Mk [NoFC conName, opts] fields))
                _ => cantReify val "Record"
     reify defs val = cantReify val "Record"
@@ -622,9 +634,13 @@ mutual
         = do fc' <- reflect fc defs lhs env tfc
              t' <- reflect fc defs lhs env t
              appCon fc defs (reflectionttimp "IPrimVal") [fc', t']
-    reflect fc defs lhs env (IType tfc)
+    reflect fc defs lhs env (IType tfc _)
         = do fc' <- reflect fc defs lhs env tfc
              appCon fc defs (reflectionttimp "IType") [fc']
+    reflect fc defs lhs env (ITypeLevel tfc expr)
+        = do fc' <- reflect fc defs lhs env tfc
+             expr' <- reflect fc defs lhs env expr
+             appCon fc defs (reflectionttimp "ITypeLevel") [fc', expr']
     reflect fc defs lhs env (IHole tfc t)
         = do fc' <- reflect fc defs lhs env tfc
              t' <- reflect fc defs lhs env t
@@ -667,7 +683,9 @@ mutual
     reflect fc defs lhs env Unsafe = getCon fc defs (reflectionttimp "Unsafe")
     reflect fc defs lhs env Inline = getCon fc defs (reflectionttimp "Inline")
     reflect fc defs lhs env NoInline = getCon fc defs (reflectionttimp "NoInline")
-    reflect fc defs lhs env Deprecate = getCon fc defs (reflectionttimp "Deprecate")
+    reflect fc defs lhs env (Deprecate msg)
+        = do msg' <- reflect fc defs lhs env msg
+             appCon fc defs (reflectionttimp "Deprecate") [msg']
     reflect fc defs lhs env TCInline = getCon fc defs (reflectionttimp "TCInline")
     reflect fc defs lhs env (Hint x)
         = do x' <- reflect fc defs lhs env x
@@ -690,6 +708,8 @@ mutual
     reflect fc defs lhs env (SpecArgs r)
         = do r' <- reflect fc defs lhs env r
              appCon fc defs (reflectionttimp "SpecArgs") [r']
+    reflect fc defs lhs env Terminating = getCon fc defs (reflectionttimp "Terminating")
+    reflect fc defs lhs env NoCoverage = getCon fc defs (reflectionttimp "NoCoverage")
 
   export
   Reflect ImpTy where
@@ -708,6 +728,7 @@ mutual
     reflect fc defs lhs env UniqueSearch = getCon fc defs (reflectionttimp "UniqueSearch")
     reflect fc defs lhs env External = getCon fc defs (reflectionttimp "External")
     reflect fc defs lhs env NoNewtype = getCon fc defs (reflectionttimp "NoNewtype")
+    reflect fc defs lhs env NoPositivity = getCon fc defs (reflectionttimp "NoPositivity")
 
   export
   Reflect ImpData where
@@ -735,7 +756,7 @@ mutual
              appCon fc defs (reflectionttimp "MkIField") [v', w', x', y', z']
   export
   Reflect ImpRecord where
-    reflect fc defs lhs env r@(MkWithData _ $ MkImpRecord header body)
+    reflect fc defs lhs env r@(MkWithData _ $ MkImpRecord header _ body)
         = do v' <- reflect fc defs lhs env r.fc
              w' <- reflect fc defs lhs env header.name.val
              x' <- reflect fc defs lhs env (map toOldParams header.val)
@@ -832,3 +853,5 @@ mutual
              appCon fc defs (reflectionttimp "ILog") [x']
     reflect fc defs lhs env (IBuiltin {})
         = throw (GenericMsg fc "Can't reflect a %builtin")
+    reflect fc defs lhs env (IPatSyn {})
+        = throw (GenericMsg fc "Can't reflect a pattern synonym")

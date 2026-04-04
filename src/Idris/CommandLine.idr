@@ -28,6 +28,7 @@ data PkgCommand
       | Init
       | DumpJson
       | DumpInstallDir
+      | Watch
 
 export
 Show PkgCommand where
@@ -41,6 +42,7 @@ Show PkgCommand where
   show Init = "--init"
   show DumpJson = "--dump-ipkg-json"
   show DumpInstallDir = "--dump-installdir"
+  show Watch = "--watch"
 
 public export
 data DirCommand
@@ -156,6 +158,9 @@ data CLOpt
    ||| Use SHA256 hashes to determine if a source file needs rebuilding instead
    ||| of modification time.
   HashesInsteadOfModTime |
+   ||| Use modification time to determine if a source file needs rebuilding
+   ||| instead of SHA256 hashes (overrides the default hash-based mode).
+  ModTimeInsteadOfHashes |
    ||| Apply experimental heuristics to case tree generation that
    ||| sometimes improves performance and reduces compiled code
    ||| size.
@@ -173,7 +178,9 @@ data CLOpt
    ||| Turn on %default total globally
   Total |
    ||| Disable common subexpression elimination
-  NoCSE
+  NoCSE |
+   ||| Ban unsafe primitives (believe_me, assert_total, %unsafe, unsafePerformIO)
+  Safe
 
 ||| Extract the host and port to bind the IDE socket to
 export
@@ -258,6 +265,8 @@ options = [MkOpt ["--check", "-c"] [] [CheckOnly]
               (Just "Generate profile data when compiling, if supported"),
            MkOpt ["--no-cse"] [] [NoCSE]
               (Just "Disable common subexpression elimination"),
+           MkOpt ["--safe"] [] [Safe]
+              (Just "Ban believe_me, assert_total, assert_smaller, %unsafe, and unsafePerformIO"),
 
            optSeparator,
            MkOpt ["--total"] [] [Total]
@@ -269,7 +278,9 @@ options = [MkOpt ["--check", "-c"] [] [CheckOnly]
 
            optSeparator,
            MkOpt ["-Xcheck-hashes"] [] [HashesInsteadOfModTime]
-             (Just "Use SHA256 hashes instead of modification time to determine if a source file needs rebuilding"),
+             (Just "Use SHA256 hashes instead of modification time to determine if a source file needs rebuilding (default)"),
+           MkOpt ["--no-check-hashes"] [] [ModTimeInsteadOfHashes]
+             (Just "Use modification time instead of SHA256 hashes to determine if a source file needs rebuilding"),
            MkOpt ["-Xcase-tree-opt"] [] [CaseTreeHeuristics]
               (Just "Apply experimental optimizations to case tree generation"),
 
@@ -312,6 +323,8 @@ options = [MkOpt ["--check", "-c"] [] [CheckOnly]
               (Just "Clean intermediate files/executables for the given package"),
            MkOpt ["--repl"] [Optional "package file"] (\f => [Package REPL f])
               (Just "Build the given package and launch a REPL instance."),
+           MkOpt ["--watch"] [Optional "package file"] (\f => [Package Watch f])
+              (Just "Build package then watch source files and rebuild on changes"),
            MkOpt ["--find-ipkg"] [] [FindIPKG]
               (Just "Find and use an .ipkg file in a parent directory."),
            MkOpt ["--ignore-missing-ipkg"] [] [IgnoreMissingIPKG]

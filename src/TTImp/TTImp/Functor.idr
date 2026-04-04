@@ -67,8 +67,10 @@ mutual
       = IRunElab fc re (map f t)
     map f (IPrimVal fc c)
       = IPrimVal fc c
-    map f (IType fc)
-      = IType fc
+    map f (IType fc lvl)
+      = IType fc lvl
+    map f (ITypeLevel fc expr)
+      = ITypeLevel fc (map f expr)
     map f (IHole fc str)
       = IHole fc str
     map f (IUnifyLog fc lvl t)
@@ -115,13 +117,19 @@ mutual
     map f (IPragma fc xs k) = IPragma fc xs k
     map f (ILog x) = ILog x
     map f (IBuiltin fc ty n) = IBuiltin fc ty n
+    map f (IPatSyn fc vis n params body bidir)
+      = IPatSyn fc vis n (map (mapParam f) params) (map f body) bidir
+      where
+        mapParam : (nm -> nm') -> (Name, RigCount, PiInfo (RawImp' nm), RawImp' nm) ->
+                   (Name, RigCount, PiInfo (RawImp' nm'), RawImp' nm')
+        mapParam g (n, rig, info, ty) = (n, rig, map (map g) info, map g ty)
 
   export
   Functor FnOpt' where
     map f Unsafe = Unsafe
     map f Inline = Inline
     map f NoInline = NoInline
-    map f Deprecate = Deprecate
+    map f (Deprecate msg) = Deprecate msg
     map f TCInline = TCInline
     map f (Hint b) = Hint b
     map f (GlobalHint b) = GlobalHint b
@@ -132,6 +140,8 @@ mutual
     map f (Totality tot) = Totality tot
     map f Macro = Macro
     map f (SpecArgs ns) = SpecArgs ns
+    map f Terminating = Terminating
+    map f NoCoverage = NoCoverage
 
   export
   Functor ImpData' where
@@ -142,8 +152,9 @@ mutual
 
   export
   Functor ImpRecordData where
-    map f (MkImpRecord header body)
+    map f (MkImpRecord header retTy body)
       = MkImpRecord (map (map (map (map (map f)))) header)
+                    (map (map f) retTy)
                     (map (map (map (map (map f)))) body)
 
   export

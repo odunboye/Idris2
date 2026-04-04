@@ -1,4 +1,31 @@
 1/1: Building gnu (gnu.idr)
+Warning: Main.TestSurprise1 was declared but never defined.
+
+gnu:44:1--46:45
+ 44 | ||| This is the meat. I'd expect this function to raise an error
+ 45 | ||| because it is ambiguous which local/local function to use.
+ 46 | TestSurprise1 : (gnu1, gnu2 : Gnu) -> String
+
+Warning: Main.TestSurprise2 was declared but never defined.
+
+gnu:49:1--49:46
+ 45 | ||| because it is ambiguous which local/local function to use.
+ 46 | TestSurprise1 : (gnu1, gnu2 : Gnu) -> String
+ 47 | TestSurprise1 gnu1 gnu2 = Guess
+ 48 |
+ 49 | TestSurprise2 : (f,g : Unit -> Gnu) -> String
+      ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+Warning: Main.TestSurprise3 was declared but never defined.
+
+gnu:52:1--52:53
+ 48 |
+ 49 | TestSurprise2 : (f,g : Unit -> Gnu) -> String
+ 50 | TestSurprise2 f g = Guess
+ 51 |
+ 52 | TestSurprise3 : (Unit -> Gnu, Unit -> Gnu) -> String
+      ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
 Error: While processing right hand side of TestSurprise1. Multiple solutions found in search of:
     Gnu
 

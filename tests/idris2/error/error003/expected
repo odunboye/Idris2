@@ -1,4 +1,14 @@
 1/1: Building Error (Error.idr)
+Warning: Main.wrong was declared but never defined.
+
+Error:11:1--11:19
+ 07 | length : Vect n a -> Nat
+ 08 | length [] = Z
+ 09 | length (x :: xs) = S (length xs)
+ 10 |
+ 11 | wrong : Nat -> Nat
+      ^^^^^^^^^^^^^^^^^^
+
 Error: While processing right hand side of wrong. Sorry, I can't find any elaboration which works. All errors:
 If Main.length: When unifying:
     Nat

@@ -1,4 +1,13 @@
 1/1: Building UpdateLoc (UpdateLoc.idr)
+Warning: Main.f was declared but never defined.
+
+UpdateLoc:4:1--4:17
+ 1 | record Nat2 where
+ 2 |   nat : Nat
+ 3 |
+ 4 | f : Nat2 -> Nat2
+     ^^^^^^^^^^^^^^^^
+
 Error: While processing right hand side of f. When unifying:
     Nat
 and:

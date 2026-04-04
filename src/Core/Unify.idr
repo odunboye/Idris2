@@ -7,9 +7,11 @@ import Core.GetType
 import Core.Normalise
 import Core.Options
 import public Core.UnifyState
+import public Core.UnivSolver
 import Core.Value
 
 import Data.Maybe
+import Data.SortedMap
 
 import Libraries.Data.List.SizeOf
 
@@ -522,6 +524,7 @@ tryInstantiate {newvars} loc mode env mname mref num mdef locs otm tm
         updateIVarsPi ivs (DefImplicit t)
             = do t' <- updateIVars ivs t
                  Just (DefImplicit t')
+        updateIVarsPi ivs Irrelevant = Just Irrelevant
 
         updateIVarsB : {vs, newvars : _} ->
                        IVars vs newvars -> Binder (Term newvars) -> Maybe (Binder (Term vs))
@@ -554,6 +557,16 @@ tryInstantiate {newvars} loc mode env mname mref num mdef locs otm tm
     updateIVars ivs (Erased fc Placeholder) = Just (Erased fc Placeholder)
     updateIVars ivs (Erased fc (Dotted t)) = Erased fc . Dotted <$> updateIVars ivs t
     updateIVars ivs (TType fc u) = Just (TType fc u)
+    updateIVars ivs (TFix fc c b)
+        = Just (TFix fc !(updateIVars ivs c) !(updateIVars ivs b))
+    updateIVars ivs (TLater fc c t)
+        = Just (TLater fc !(updateIVars ivs c) !(updateIVars ivs t))
+    updateIVars ivs (TNext fc c v)
+        = Just (TNext fc !(updateIVars ivs c) !(updateIVars ivs v))
+    updateIVars ivs (TTickAbs fc v b)
+        = Just (TTickAbs fc !(updateIVars ivs v) !(updateIVars ivs b))
+    updateIVars ivs (TTickApp fc fn a)
+        = Just (TTickApp fc !(updateIVars ivs fn) !(updateIVars ivs a))
 
     mkDef : {vs, newvars : _} ->
             List (Var newvars) ->
@@ -957,8 +970,26 @@ mutual
   unifyBothApps mode loc env xfc (NLocal xr x xp) [] yfc (NLocal yr y yp) []
       = if x == y
            then pure success
-           else convertError loc env (NApp xfc (NLocal xr x xp) [])
-                                     (NApp yfc (NLocal yr y yp) [])
+           else -- Row 42: definitional proof irrelevance.
+                -- Abstract locals (Lam/Pi/PVar) of a proof-irrelevant type are
+                -- definitionally equal. Let-bound locals have concrete values and
+                -- must NOT be treated as proof-irrelevant, or proof search will
+                -- find wrong witnesses (see basic047).
+                let b = getBinder xp env in
+                if isLet b
+                   then convertError loc env (NApp xfc (NLocal xr x xp) [])
+                                             (NApp yfc (NLocal yr y yp) [])
+                   else do gam <- get Ctxt
+                           xtyNF <- nf gam env (binderType b)
+                           case xtyNF of
+                             NTCon _ nm _ _ =>
+                               do irrel <- isProofIrrelevantTyCon gam nm
+                                  if irrel
+                                     then pure success
+                                     else convertError loc env (NApp xfc (NLocal xr x xp) [])
+                                                               (NApp yfc (NLocal yr y yp) [])
+                             _ => convertError loc env (NApp xfc (NLocal xr x xp) [])
+                                                       (NApp yfc (NLocal yr y yp) [])
   -- Locally bound things, in a term (not LHS). Since we have to unify
   -- for *all* possible values, we can safely unify the arguments.
   unifyBothApps mode@(MkUnifyInfo p InTerm) loc env xfc (NLocal xr x xp) xargs yfc (NLocal yr y yp) yargs
@@ -1040,6 +1071,7 @@ mutual
   unifyPiInfo mode loc env Implicit Implicit = pure $ Just success
   unifyPiInfo mode loc env AutoImplicit AutoImplicit = pure $ Just success
   unifyPiInfo mode loc env (DefImplicit x) (DefImplicit y) = Just <$> unify mode loc env x y
+  unifyPiInfo mode loc env Irrelevant Irrelevant = pure $ Just success
   unifyPiInfo mode loc env _ _ = pure Nothing
 
   unifyBothBinders: {auto c : Ref Ctxt Defs} ->
@@ -1149,19 +1181,13 @@ mutual
       = do gam <- get Ctxt
            if tagx == tagy
              then
-                  do -- Constantly checking the log setting appears to have
-                     -- a bit of overhead, but I'm keeping this here because it
-                     -- may prove useful again...
-                     {-
-                     ust <- get UST
-                     when (logging ust) $
-                        do logC "unify" 20 $ do pure $ "Constructor " ++ show !(toFullNames x) ++ " " ++ show loc
-                           log "unify" 20 "ARGUMENTS:"
-                           traverse_ (dumpArg env) xs
-                           log "unify" 20 "WITH:"
-                           traverse_ (dumpArg env) ys
-                     -}
-                     unifyArgs mode loc env (map snd xs) (map snd ys)
+                  do -- Row 42: if the constructor is proof-irrelevant (all
+                     -- explicit args erased), any two values are definitionally
+                     -- equal — skip argument unification entirely.
+                     irrel <- isProofIrrelevantCon gam x
+                     if irrel
+                        then pure success
+                        else unifyArgs mode loc env (map snd xs) (map snd ys)
              else convertError loc env
                        (NDCon xfc x tagx ax xs)
                        (NDCon yfc y tagy ay ys)
@@ -1236,6 +1262,19 @@ mutual
 
   export
   Unify NF where
+    -- Universe level unification: Type ul ≡ Type ur
+    -- Normalise both levels first (reduces UMax), then:
+    --   • known comparable  → accept or reject immediately
+    --   • UVars involved    → record constraint for the post-hoc solver
+    unifyD _ _ mode loc env (NType _ ul) (NType _ ur)
+        = let ul' = normaliseLevel ul
+              ur' = normaliseLevel ur
+          in case leqUnivLevel ul' ur' of
+               Just True  => pure success
+               Just False => convertError loc env (NType EmptyFC ul') (NType EmptyFC ur')
+               Nothing    => do addUnivConstraint ul' ur'
+                                pure success
+
     unifyD _ _ mode loc env (NBind xfc x bx scx) (NBind yfc y by scy)
         = unifyBothBinders mode loc env xfc x bx scx yfc y by scy
     unifyD _ _ mode loc env tmx@(NBind xfc x (Lam fcx cx ix tx) scx) tmy
@@ -1534,6 +1573,31 @@ solveConstraintsAfter start umode smode
   where
     afterStart : (Int, a) -> Bool
     afterStart (x, _) = x >= start
+
+-- Solve accumulated universe level constraints.
+-- Returns the solved assignment so callers can back-substitute into terms.
+-- Clears univConstraints on success; throws UniverseInconsistency on failure.
+export
+solveUnivConstraints : {auto c : Ref Ctxt Defs} ->
+                       {auto u : Ref UST UState} ->
+                       FC -> Core UnivAssignment
+solveUnivConstraints fc
+    = do ust <- get UST
+         let cs = univConstraints ust
+         if isNil cs
+           then pure empty
+           else
+             let result = solveUniverse cs in
+             case result of
+               Left (CyclicUniverse _) =>
+                 throw (UniverseInconsistency fc UZero UZero
+                          "cyclic universe level constraints")
+               Left (UnsatisfiedUniverse (l, r) _) =>
+                 throw (UniverseInconsistency fc l r
+                          "unsatisfiable constraint")
+               Right asgn =>
+                 do update UST { univConstraints := [] }
+                    pure asgn
 
 -- Replace any 'BySearch' with 'Hole', so that we don't keep searching
 -- fruitlessly while elaborating the rest of a source file

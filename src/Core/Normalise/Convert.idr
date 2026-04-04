@@ -6,12 +6,51 @@ import public Core.Normalise.Quote
 import Core.Case.CaseTree
 import Core.Context
 import Core.Env
+import Core.UnivSolver
 import Core.Value
 
 import Libraries.Data.NatSet
 import Libraries.Data.List.SizeOf
 
 %default covering
+
+-- Row 42: Definitional proof irrelevance for squash-like types.
+-- True if the constructor type has AT LEAST ONE Irrelevant-mode Pi binder
+-- (`.(x : a)` dot-pattern notation) and NO Explicit Pi binders.
+-- Implicit/AutoImplicit/DefImplicit binders are skipped.
+-- This ensures plain unit types (e.g. `data Tag = MkTag`) are NOT treated
+-- as proof-irrelevant — only genuine squash-like types are.
+export
+allExplicitErased : {vars : _} -> Term vars -> Bool
+allExplicitErased tm = go False tm
+  where
+    go : Bool -> Term any -> Bool
+    go found (Bind _ _ (Pi _ _ Implicit _) sc)        = go found sc
+    go found (Bind _ _ (Pi _ _ AutoImplicit _) sc)    = go found sc
+    go found (Bind _ _ (Pi _ _ (DefImplicit _) _) sc) = go found sc
+    go found (Bind _ _ (Pi _ _ Irrelevant _) sc)      = go True sc
+    go found (Bind _ _ (Pi _ _ Explicit _) _)          = False
+    go found _                                          = found
+
+-- True if the named data constructor is proof-irrelevant:
+-- every explicit Pi binder in its type is erased (rig 0).
+export
+isProofIrrelevantCon : {auto c : Ref Ctxt Defs} -> Defs -> Name -> Core Bool
+isProofIrrelevantCon defs nm
+    = do Just gdef <- lookupCtxtExact nm (gamma defs)
+             | Nothing => pure False
+         pure (allExplicitErased (type gdef))
+
+-- True if the named type constructor is proof-irrelevant: it has exactly
+-- one data constructor and that constructor is proof-irrelevant.
+export
+isProofIrrelevantTyCon : {auto c : Ref Ctxt Defs} -> Defs -> Name -> Core Bool
+isProofIrrelevantTyCon defs nm
+    = do Just gdef <- lookupCtxtExact nm (gamma defs)
+             | Nothing => pure False
+         let TCon _ _ _ _ _ (Just [con]) _ = definition gdef
+             | _ => pure False
+         isProofIrrelevantCon defs con
 
 public export
 interface Convert tm where
@@ -62,6 +101,7 @@ tryUpdate ms (Bind fc x b sc)
     tryUpdatePi Implicit = pure Implicit
     tryUpdatePi AutoImplicit = pure AutoImplicit
     tryUpdatePi (DefImplicit t) = pure $ DefImplicit !(tryUpdate ms t)
+    tryUpdatePi Irrelevant = pure Irrelevant
 
     tryUpdateB : Binder (Term vars) -> Maybe (Binder (Term vars'))
     tryUpdateB (Lam fc r p t) = pure $ Lam fc r !(tryUpdatePi p) !(tryUpdate ms t)
@@ -80,6 +120,11 @@ tryUpdate ms (TForce fc r tm) = pure $ TForce fc r !(tryUpdate ms tm)
 tryUpdate ms (PrimVal fc c) = pure $ PrimVal fc c
 tryUpdate ms (Erased fc a) = Erased fc <$> traverse (tryUpdate ms) a
 tryUpdate ms (TType fc u) = pure $ TType fc u
+tryUpdate ms (TFix fc c b) = pure $ TFix fc !(tryUpdate ms c) !(tryUpdate ms b)
+tryUpdate ms (TLater fc c t) = pure $ TLater fc !(tryUpdate ms c) !(tryUpdate ms t)
+tryUpdate ms (TNext fc c v) = pure $ TNext fc !(tryUpdate ms c) !(tryUpdate ms v)
+tryUpdate ms (TTickAbs fc v b) = pure $ TTickAbs fc !(tryUpdate ms v) !(tryUpdate ms b)
+tryUpdate ms (TTickApp fc fn a) = pure $ TTickApp fc !(tryUpdate ms fn) !(tryUpdate ms a)
 
 mutual
   allConvNF : {auto c : Ref Ctxt Defs} ->
@@ -319,6 +364,7 @@ mutual
   convPiInfo q i defs env Explicit Explicit = pure True
   convPiInfo q i defs env AutoImplicit AutoImplicit = pure True
   convPiInfo q i defs env (DefImplicit x) (DefImplicit y) = convGen q i defs env x y
+  convPiInfo q i defs env Irrelevant Irrelevant = pure True
   convPiInfo q i defs env _ _ = pure False
 
   convBinders : {auto c : Ref Ctxt Defs} ->
@@ -367,7 +413,13 @@ mutual
         = if !(chkConvHead q inf defs env val val')
              then do i <- getInfPos val
                      allConv q inf defs env (drop i args1) (drop i args2)
-             else chkConvCaseBlock fc q inf defs env val args1 val' args2
+             else do blockConv <- chkConvCaseBlock fc q inf defs env val args1 val' args2
+                     if blockConv
+                        then pure True
+                        else do mty <- headTyConName val
+                                case mty of
+                                  Just nm => isProofIrrelevantTyCon defs nm
+                                  Nothing => pure False
         where
           getInfPos : NHead vars -> Core NatSet
           getInfPos (NRef _ n)
@@ -385,9 +437,24 @@ mutual
           args2 : List (Closure vars)
           args2 = map snd args'
 
+          -- For a local-variable head, look up its type from the environment
+          -- and return the outermost type constructor name (if any).
+          -- This enables type-directed proof irrelevance: two neutral terms of
+          -- the same proof-irrelevant type are definitionally equal (Row 42).
+          headTyConName : NHead vars -> Core (Maybe Name)
+          headTyConName (NLocal _ _ p)
+              = do let ty = binderType (getBinder p env)
+                   tyNF <- nf defs env ty
+                   case tyNF of
+                     NTCon _ nm _ _ => pure (Just nm)
+                     _ => pure Nothing
+          headTyConName _ = pure Nothing
+
     convGen q i defs env (NDCon _ nm tag _ args) (NDCon _ nm' tag' _ args')
         = if tag == tag'
-             then allConv q i defs env (map snd args) (map snd args')
+             then if !(isProofIrrelevantCon defs nm)
+                     then pure True   -- Row 42: definitional proof irrelevance
+                     else allConv q i defs env (map snd args) (map snd args')
              else pure False
     convGen q i defs env (NTCon _ nm _ args) (NTCon _ nm' _ args')
         = if nm == nm'
@@ -422,8 +489,17 @@ mutual
     convGen q i defs env (NErased {}) _ = pure True
     convGen q i defs env _ (NErased {}) = pure True
     convGen q i defs env (NType _ ul) (NType _ ur)
-        = -- TODO Cumulativity: Add constraint here
-          pure True
+        = -- Cumulativity: Type ul is a subtype of Type ur when ul ≤ ur.
+          -- Normalise both sides first so UMax UZero (USucc UZero) = USucc UZero etc.
+          -- When UVars are involved we return True optimistically; the Unify NF
+          -- instance records the constraint for the post-hoc solver.
+          -- NOTE: this is sound because every site that matters for
+          -- universe consistency also goes through unification, which
+          -- adds the proper constraint.  Conversion is only used as a
+          -- fast-path shortcut.
+          case leqUnivLevel (normaliseLevel ul) (normaliseLevel ur) of
+            Just b  => pure b
+            Nothing => pure True
     convGen q i defs env x y = pure False
 
   export

@@ -43,8 +43,9 @@ atom fname
          pure (IPrimVal (MkFC fname start end) (Str str))
   <|> do start <- location
          exactIdent "Type"
+         mlvl <- optional (integerToNat <$> intLit)
          end <- location
-         pure (IType (MkFC fname start end))
+         pure (IType (MkFC fname start end) mlvl)
   <|> do start <- location
          symbol "_"
          end <- location
@@ -120,7 +121,8 @@ fnDirectOpt
   <|> do pragma "noinline"
          pure NoInline
   <|> do pragma "deprecate"
-         pure Deprecate
+         msg <- optional simpleStr
+         pure (Deprecate msg)
   <|> do pragma "extern"
          pure ExternFn
 
@@ -242,7 +244,8 @@ mutual
               RawImp -> RawImp
   pibindAll fc p [] scope = scope
   pibindAll fc p (ty :: rest) scope
-           = IPi fc ty.rig p (map val ty.mName) ty.val (pibindAll fc p rest scope)
+           = let effRig = case p of { Irrelevant => erased; _ => ty.rig }
+             in IPi fc effRig p (map val ty.mName) ty.val (pibindAll fc p rest scope)
 
   bindList : OriginDesc -> FilePos -> IndentInfo ->
              Rule (List (RigCount, Name, RawImp))
@@ -296,6 +299,18 @@ mutual
            scope <- typeExpr fname indents
            end <- location
            pure (pibindAll (MkFC fname start end) AutoImplicit binders scope)
+
+  irrelevantPi : OriginDesc -> IndentInfo -> Rule RawImp
+  irrelevantPi fname indents
+      = do start <- location
+           symbol ".("
+           commit
+           binders <- pibindList fname start indents
+           symbol ")"
+           symbol "->"
+           scope <- typeExpr fname indents
+           end <- location
+           pure (pibindAll (MkFC fname start end) Irrelevant binders scope)
 
   forall_ : OriginDesc -> IndentInfo -> Rule RawImp
   forall_ fname indents
@@ -467,6 +482,7 @@ mutual
   binder : OriginDesc -> IndentInfo -> Rule RawImp
   binder fname indents
       = autoImplicitPi fname indents
+    <|> irrelevantPi fname indents
     <|> forall_ fname indents
     <|> implicitPi fname indents
     <|> explicitPi fname indents
@@ -667,7 +683,7 @@ recordDecl fname indents
          end <- location
          pure (let fc = MkFC fname start end
                 in IRecord fc Nothing vis mbtot
-                           (Mk [fc] $ MkImpRecord (Mk [n] params) (Mk [dc, opts] (concat flds))))
+                           (Mk [fc] $ MkImpRecord (Mk [n] params) Nothing (Mk [dc, opts] (concat flds))))
 
 namespaceDecl : Rule Namespace
 namespaceDecl

@@ -184,6 +184,8 @@ mutual
       lcurly <+> auto_ <++> pretty bind <+> rcurly
     prettyPrec d (MkPBinder (DefImplicit x) bind)  =
       lcurly <+> default_ <++> prettyPrec appPrec x <+> rcurly
+    prettyPrec d (MkPBinder Irrelevant bind) =
+      dot <+> lparen <+> pretty bind <+> rparen
 
   export
   Pretty IdrisSyntax IPTerm where
@@ -237,6 +239,15 @@ mutual
       parenthesise (d > startPrec) $ group $
         braces (default_ <++> prettyPrec appPrec t
              <++> prettyRig rig <+> prettyBinder n
+             <++> colon <++> pretty arg)
+             <++> arrow <+> softline <+> pretty ret
+    prettyPrec d (PPi _ rig Irrelevant Nothing arg ret) =
+      parenthesise (d > startPrec) $ group $
+        dot <+> parens (prettyRig rig <+> "_" <++> colon <++> pretty arg)
+             <++> arrow <+> softline <+> pretty ret
+    prettyPrec d (PPi _ rig Irrelevant (Just n) arg ret) =
+      parenthesise (d > startPrec) $ group $
+        dot <+> parens (prettyRig rig <+> prettyBinder n
              <++> colon <++> pretty arg)
              <++> arrow <+> softline <+> pretty ret
     prettyPrec d (PLam _ rig _ n ty sc) =
@@ -310,6 +321,9 @@ mutual
     prettyPrec d (PLocal _ ds sc) =
       parenthesise (d > startPrec) $ group $ align $
         let_ <++> braces (angles (angles "definitions")) <+> line <+> in_ <++> pretty sc
+    prettyPrec d (POpen _ r sc) =
+      parenthesise (d > startPrec) $ group $ align $
+        let_ <++> "open" <++> pretty r <+> line <+> in_ <++> pretty sc
     prettyPrec d (PUpdate _ fs) =
       parenthesise (d > startPrec) $ group $
         record_ <++> braces (vsep $ punctuate comma (prettyPFieldUpdate <$> fs))
@@ -450,8 +464,19 @@ renderWithDecorations f doc =
 
 export
 prettyImport : Import -> Doc IdrisSyntax
-prettyImport (MkImport loc reexport path nameAs)
+prettyImport (MkImport loc reexport path nameAs spec)
   = keyword "import"
     <+> ifThenElse reexport (space <+> keyword "public") ""
     <++> pretty0 path
     <+> ifThenElse (miAsNamespace path /= nameAs) (space <+> keyword "as" <++> pretty0 nameAs) ""
+    <+> prettySpec spec
+  where
+    prettyName : (Name, Maybe Name) -> Doc IdrisSyntax
+    prettyName (n, Nothing) = pretty0 n
+    prettyName (n, Just n') = pretty0 n <++> keyword "as" <++> pretty0 n'
+
+    prettySpec : ImportSpec -> Doc IdrisSyntax
+    prettySpec Unrestricted = ""
+    prettySpec (Hiding ns) = space <+> keyword "hiding"
+                             <++> parens (concatWith (surround (comma <+> space)) (map pretty0 ns))
+    prettySpec (Explicit ns) = space <+> parens (concatWith (surround (comma <+> space)) (map prettyName ns))

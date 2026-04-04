@@ -31,6 +31,7 @@ Eq Warning where
     = fc1 == fc2 && x1 == x2 && y1 == y2 && n1 == n2
   Deprecated fc1 x1 y1 == Deprecated fc2 x2 y2 = fc1 == fc2 && x1 == x2 && y1 == y2
   GenericWarn fc1 x1 == GenericWarn fc2 x2 = fc1 == fc2 && x1 == x2
+  NeverDefined fc1 n1 == NeverDefined fc2 n2 = fc1 == fc2 && n1 == n2
   _ == _ = False
 
 export
@@ -68,6 +69,7 @@ Eq Error where
   NotTotal fc1 n1 x1 == NotTotal fc2 n2 x2 = fc1 == fc2 && n1 == n2
   LinearUsed fc1 k1 n1 == LinearUsed fc2 k2 n2 = fc1 == fc2 && k1 == k2 && n1 == n2
   LinearMisuse fc1 n1 x1 y1 == LinearMisuse fc2 n2 x2 y2 = fc1 == fc2 && n1 == n2 && x1 == x2 && y1 == y2
+  IrrelevantUsed fc n == IrrelevantUsed fc' n' = n == n'
   BorrowPartial fc1 rho1 s1 t1 == BorrowPartial fc2 rho2 s2 t2 = fc1 == fc2
   BorrowPartialType fc1 rho1 s1 == BorrowPartialType fc2 rho2 s2 = fc1 == fc2
   AmbiguousName fc1 xs1 == AmbiguousName fc2 xs2 = fc1 == fc2 && xs1 == xs2
@@ -103,6 +105,8 @@ Eq Error where
   BadImplicit fc1 x1 == BadImplicit fc2 x2 = fc1 == fc2 && x1 == x2
   BadRunElab fc1 rho1 s1 d1 == BadRunElab fc2 rho2 s2 d2 = fc1 == fc2 && d1 == d2
   RunElabFail e1 == RunElabFail e2 = e1 == e2
+  UniverseInconsistency fc1 l1 r1 d1 == UniverseInconsistency fc2 l2 r2 d2
+      = fc1 == fc2 && l1 == l2 && r1 == r2 && d1 == d2
   GenericMsg fc1 x1 == GenericMsg fc2 x2 = fc1 == fc2 && x1 == x2
   GenericMsgSol fc1 x1 y1 z1 == GenericMsgSol fc2 x2 y2 z2 = fc1 == fc2 && x1 == x2 && y1 == y2 && z1 == z2
   TTCError x1 == TTCError x2 = x1 == x2
@@ -120,12 +124,14 @@ Eq Error where
   BadMultiline fc1 x1 == BadMultiline fc2 x2 = fc1 == fc2 && x1 == x2
   Timeout x1 == Timeout x2 = x1 == x2
   FailingDidNotFail fc1 == FailingDidNotFail fc2 = fc1 == fc2
+  SafeModuleViolation fc1 x1 == SafeModuleViolation fc2 x2 = fc1 == fc2 && x1 == x2
   FailingWrongError fc1 x1 err1 == FailingWrongError fc2 x2 err2
     = fc1 == fc2 && x1 == x2 && assert_total (err1 == err2)
   InType fc1 n1 err1 == InType fc2 n2 err2 = fc1 == fc2 && n1 == n2 && err1 == err2
   InCon n1 err1 == InCon n2 err2 = n1 == n2 && err1 == err2
   InLHS fc1 n1 err1 == InLHS fc2 n2 err2 = fc1 == fc2 && n1 == n2 && err1 == err2
   InRHS fc1 n1 err1 == InRHS fc2 n2 err2 = fc1 == fc2 && n1 == n2 && err1 == err2
+  InArg fc1 fn1 x1 err1 == InArg fc2 fn2 x2 err2 = fc1 == fc2 && fn1 == fn2 && x1 == x2 && err1 == err2
   MaybeMisspelling err1 xs1 == MaybeMisspelling err2 xs2 = err1 == err2 && xs1 == xs2
   WarningAsError wrn1 == WarningAsError wrn2 = wrn1 == wrn2
   _ == _ = False
@@ -292,6 +298,10 @@ pwarningRaw (Deprecated fc s fcAndName)
                                  ]
 pwarningRaw (GenericWarn fc s)
     = pure $ vcat [pretty0 s, !(ploc fc)]
+pwarningRaw (NeverDefined fc n)
+    = pure $ warning (code (pretty0 (sugarName n))
+        <++> reflow "was declared but never defined.")
+        <+> line <+> !(ploc fc)
 
 export
 pwarning : {auto c : Ref Ctxt Defs} ->
@@ -300,31 +310,31 @@ pwarning : {auto c : Ref Ctxt Defs} ->
            Warning -> Core (Doc IdrisAnn)
 pwarning wrn = pwarningRaw !(toFullNames wrn)
 
+-- Run an action with a different Context for name resolution (e.g. the
+-- context captured at error-site). The original Context is restored
+-- afterwards, even if the action throws.
+withGam : {auto c : Ref Ctxt Defs} -> Context -> Core a -> Core a
+withGam gam action = wrapRef Ctxt (\_ => pure ()) (do setCtxt gam; action)
+
 perrorRaw : {auto c : Ref Ctxt Defs} ->
             {auto s : Ref Syn SyntaxInfo} ->
             {auto o : Ref ROpts REPLOpts} ->
             Error -> Core (Doc IdrisAnn)
 perrorRaw (Fatal err) = perrorRaw err
 perrorRaw (CantConvert fc gam env l r)
-    = do defs <- get Ctxt
-         setCtxt gam
-         let res = errorDesc (hsep [ reflow "Mismatch between" <+> colon
-                  , code !(pshow env l)
-                  , "and"
-                  , code !(pshow env r) <+> dot
-                  ]) <+> line <+> !(ploc fc)
-         put Ctxt defs
-         pure res
+    = withGam gam $ do
+        pure $ errorDesc (hsep [ reflow "Mismatch between" <+> colon
+                 , code !(pshow env l)
+                 , "and"
+                 , code !(pshow env r) <+> dot
+                 ]) <+> line <+> !(ploc fc)
 perrorRaw (CantSolveEq fc gam env l r)
-    = do defs <- get Ctxt
-         setCtxt gam
-         let res = errorDesc (hsep [ reflow "Can't solve constraint between" <+> colon
-                      , code !(pshow env l)
-                      , "and"
-                      , code !(pshow env r) <+> dot
-                      ]) <+> line <+> !(ploc fc)
-         put Ctxt defs
-         pure res
+    = withGam gam $ do
+        pure $ errorDesc (hsep [ reflow "Can't solve constraint between" <+> colon
+                     , code !(pshow env l)
+                     , "and"
+                     , code !(pshow env r) <+> dot
+                     ]) <+> line <+> !(ploc fc)
 perrorRaw (PatternVariableUnifies fc fct env n tm)
     = do let (min, max) = order fc fct
          pure $ errorDesc (hsep [ reflow "Pattern variable"
@@ -349,13 +359,10 @@ perrorRaw (CyclicMeta fc env n tm)
         <++> meta (pretty0 !(prettyName n)) <++> equals
         <++> code !(pshow env tm)) <+> line <+> !(ploc fc)
 perrorRaw (WhenUnifying _ gam env x y err)
-    = do defs <- get Ctxt
-         setCtxt gam
-         let res = errorDesc (reflow "When unifying:" <+> line
-                   <+> "    " <+> code !(pshow env x) <+> line <+> "and:" <+> line
-                   <+> "    " <+> code !(pshow env y)) <+> line <+> !(perrorRaw err)
-         put Ctxt defs
-         pure res
+    = withGam gam $ do
+        pure $ errorDesc (reflow "When unifying:" <+> line
+                <+> "    " <+> code !(pshow env x) <+> line <+> "and:" <+> line
+                <+> "    " <+> code !(pshow env y)) <+> line <+> !(perrorRaw err)
 perrorRaw (ValidCase fc env (Left tm))
     = pure $ errorDesc (code !(pshow env tm) <++> reflow "is not a valid impossible case.")
         <+> line <+> !(ploc fc)
@@ -420,6 +427,9 @@ perrorRaw (LinearMisuse fc n exp ctx)
     prettyRel = elimSemi "irrelevant"
                          "relevant"
                          (const "non-linear")
+perrorRaw (IrrelevantUsed fc n) = pure $
+    errorDesc (reflow "Irrelevant variable" <++> code (pretty0 n) <++> reflow "used in a relevant position.")
+    <+> line <+> reflow "Variables bound by .(x : A) -> B may not appear in computationally relevant positions."
 perrorRaw (BorrowPartial fc env tm arg)
     = pure $ errorDesc (code !(pshow env tm) <++> reflow "borrows argument" <++> code !(pshow env arg)
         <++> reflow "so must be fully applied.")
@@ -433,12 +443,7 @@ perrorRaw (AmbiguousName fc ns)
 perrorRaw (AmbiguousElab fc env ts_in)
     = do pp <- getPPrint
          setPPrint ({ fullNamespace := True } pp)
-         ts_show <- traverse (\ (gam, t) =>
-                                  do defs <- get Ctxt
-                                     setCtxt gam
-                                     res <- pshow env t
-                                     put Ctxt defs
-                                     pure res) ts_in
+         ts_show <- traverse (\ (gam, t) => withGam gam (pshow env t)) ts_in
          let res = vsep [ errorDesc (reflow "Ambiguous elaboration. Possible results" <+> colon)
                         , indent 4 (vsep ts_show)
                         ] <+> line <+> !(ploc fc)
@@ -511,12 +516,10 @@ perrorRaw (BadUnboundImplicit fc env n ty)
         <++> reflow "with type" <++> code !(pshow env ty)
         <+> colon) <+> line <+> !(ploc fc) <+> line <+> reflow "Suggestion: try an explicit bind."
 perrorRaw (CantSolveGoal fc gam env g reason)
-    = do defs <- get Ctxt
-         setCtxt gam
-         let (_ ** (env', g')) = dropEnv env g
-         let res = errorDesc (reflow "Can't find an implementation for" <++> code !(pshow env' g')
-                     <+> dot) <+> line <+> !(ploc fc)
-         put Ctxt defs
+    = do res <- withGam gam $ do
+                  let (_ ** (env', g')) = dropEnv env g
+                  pure $ errorDesc (reflow "Can't find an implementation for" <++> code !(pshow env' g')
+                          <+> dot) <+> line <+> !(ploc fc)
          case reason of
               Nothing => pure res
               Just r => do rdesc <- perrorRaw r
@@ -615,6 +618,12 @@ perrorRaw (BadRunElab fc env script desc)
             else pure emptyDoc)
 perrorRaw (RunElabFail e)
     = pure $ reflow "Error during reflection" <+> colon <++> !(perrorRaw e)
+perrorRaw (UniverseInconsistency fc l r details)
+    = pure $ reflow "Universe level error:" <++> pretty0 (show l)
+        <++> reflow "is not <=" <++> pretty0 (show r)
+        <+> (if details == "" then emptyDoc
+             else line <+> indent 2 (pretty0 details))
+        <+> line <+> !(ploc fc)
 perrorRaw (GenericMsg fc str) = pure $ pretty0 str <+> line <+> !(ploc fc)
 perrorRaw (GenericMsgSol fc header solutionHeader solutions)
     = pure $ pretty0 header <+> line <+> !(ploc fc)
@@ -755,6 +764,10 @@ perrorRaw (BadMultiline fc str)
       <+> line <+> !(ploc fc)
 perrorRaw (Timeout str) = pure $ errorDesc (reflow "Timeout in" <++> pretty0 str)
 
+perrorRaw (SafeModuleViolation fc str)
+    = pure $ annotate (Syntax Keyword) "Safe module violation:" <++> pretty0 str
+             <+> line <+> !(ploc fc)
+
 perrorRaw (FailingDidNotFail fc)
   = pure $ errorDesc (reflow "Failing block did not fail" <+> dot)
     <+> line <+> !(ploc fc)
@@ -778,6 +791,11 @@ perrorRaw (InLHS fc n err)
                   ]
 perrorRaw (InRHS fc n err)
     = pure $ hsep [ errorDesc (reflow "While processing right hand side of" <++> code (pretty0 !(prettyName n))) <+> dot
+                  , !(perrorRaw err)
+                  ]
+perrorRaw (InArg fc fn x err)
+    = pure $ hsep [ errorDesc $ reflow "In argument" <++> code (pretty0 x) <++>
+                                maybe neutral (\n => reflow "of" <++> code (pretty0 n)) fn <+> dot
                   , !(perrorRaw err)
                   ]
 

@@ -1,4 +1,14 @@
 1/1: Building LocalHints (LocalHints.idr)
+Warning: Main.bug was declared but never defined.
+
+LocalHints:43:1--43:44
+ 39 |   constructor MkMore
+ 40 |   0 Ty : Type
+ 41 |
+ 42 | %unbound_implicits off
+ 43 | bug : forall a . a -> (s : String ** Bar s)
+      ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
 Error: While processing right hand side of bug. Can't find an implementation for Gnu.
 
 LocalHints:48:17--48:22

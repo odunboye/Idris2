@@ -1,5 +1,15 @@
 1/2: Building NoRegression (NoRegression.idr)
 2/2: Building Lambda (Lambda.idr)
+Warning: Lambda.term was declared but never defined.
+
+Lambda:45:1--60:69
+ 45 | term : Term Empty
+ 46 |             (TyFunc TyNat -- (Var Here) -
+ 47 |                     (TyFunc TyNat -- (Var (There Here)) -
+ 48 |                             (TyFunc TyNat -- (Var (There (There Here))) -
+ 49 |                                     (TyFunc TyNat -- (Var (There (There (There Here)))) -
+ 50 |                                            (TyFunc TyNat -- (Var (There (There (There (There Here))))) -
+
 Error: While processing right hand side of term. When unifying:
     Term ?g (TyFunc ?tyA (TyFunc TyNat (TyFunc TyNat (TyFunc TyNat (TyFunc TyNat (TyFunc TyNat (TyFunc TyNat (TyFunc TyNat TyNat))))))))
 and:

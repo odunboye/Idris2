@@ -118,7 +118,9 @@ mutual
        IRunElab : FC -> (requireExtension : Bool) -> RawImp' nm -> RawImp' nm
 
        IPrimVal : FC -> (c : Constant) -> RawImp' nm
-       IType : FC -> RawImp' nm
+       IType : FC -> (level : Maybe Nat) -> RawImp' nm
+       ||| Type <level-expr> where the level is a runtime Level expression
+       ITypeLevel : FC -> (levelExpr : RawImp' nm) -> RawImp' nm
        IHole : FC -> String -> RawImp' nm
 
        IUnifyLog : FC -> LogLevel -> RawImp' nm -> RawImp' nm
@@ -207,7 +209,9 @@ mutual
       show (IPrimVal fc c) = show c
       show (IHole _ x) = "?" ++ x
       show (IUnifyLog _ lvl x) = "(%logging " ++ show lvl ++ " " ++ show x ++ ")"
-      show (IType fc) = "%type"
+      show (IType fc Nothing)  = "%type"
+      show (IType fc (Just k)) = "%type " ++ show k
+      show (ITypeLevel fc expr) = "%type " ++ show expr
       show (Implicit fc True) = "_"
       show (Implicit fc False) = "?"
       show (IWithUnambigNames fc ns rhs) = "(%with " ++ show ns ++ " " ++ show rhs ++ ")"
@@ -227,8 +231,8 @@ mutual
        Unsafe : FnOpt' nm
        Inline : FnOpt' nm
        NoInline : FnOpt' nm
-       ||| Mark a function as deprecated.
-       Deprecate : FnOpt' nm
+       ||| Mark a function as deprecated, with an optional custom message.
+       Deprecate : Maybe String -> FnOpt' nm
        TCInline : FnOpt' nm
        -- Flag means the hint is a direct hint, not a function which might
        -- find the result (e.g. chasing parent interface dictionaries)
@@ -245,6 +249,8 @@ mutual
        Totality : TotalReq -> FnOpt' nm
        Macro : FnOpt' nm
        SpecArgs : List Name -> FnOpt' nm
+       Terminating : FnOpt' nm  -- skip termination checking
+       NoCoverage : FnOpt' nm   -- skip coverage checking
   %name FnOpt' fopt
 
   public export
@@ -267,7 +273,8 @@ mutual
     show Unsafe = "%unsafe"
     show Inline = "%inline"
     show NoInline = "%noinline"
-    show Deprecate = "%deprecate"
+    show (Deprecate Nothing) = "%deprecate"
+    show (Deprecate (Just m)) = "%deprecate \{show m}"
     show TCInline = "%tcinline"
     show (Hint t) = "%hint " ++ show t
     show (GlobalHint t) = "%globalhint " ++ show t
@@ -280,12 +287,14 @@ mutual
     show (Totality PartialOK) = "partial"
     show Macro = "%macro"
     show (SpecArgs ns) = "%spec " ++ showSep " " (map show ns)
+    show Terminating = "%terminating"
+    show NoCoverage = "%nocoverage"
 
   export
   Eq FnOpt where
     Inline == Inline = True
     NoInline == NoInline = True
-    Deprecate == Deprecate = True
+    (Deprecate x) == (Deprecate y) = x == y
     TCInline == TCInline = True
     (Hint x) == (Hint y) = x == y
     (GlobalHint x) == (GlobalHint y) = x == y
@@ -296,6 +305,8 @@ mutual
     (Totality tot_lhs) == (Totality tot_rhs) = tot_lhs == tot_rhs
     Macro == Macro = True
     (SpecArgs ns) == (SpecArgs ns') = ns == ns'
+    Terminating == Terminating = True
+    NoCoverage == NoCoverage = True
     _ == _ = False
 
   public export
@@ -388,6 +399,7 @@ mutual
   record ImpRecordData (nm : Type) where
     constructor MkImpRecord
     header : DataHeader nm
+    retTy : Maybe (RawImp' nm)  -- optional return type annotation
     body : RecordBody nm
 
   export
@@ -399,8 +411,9 @@ mutual
   export
   covering
   Show nm => Show (ImpRecordData nm) where
-    show (MkImpRecord header body)
+    show (MkImpRecord header retTy body)
         = "record " ++ show header.name.val ++ " " ++ show header.val ++
+          maybe "" (\rt => " : " ++ show rt) retTy ++
           " " ++ show body.name.val ++ "\n\t" ++
           showSep "\n\t" (map show body.val) ++ "\n"
 
@@ -484,6 +497,12 @@ mutual
                  ImpDecl' nm
        ILog : Maybe (List String, Nat) -> ImpDecl' nm
        IBuiltin : FC -> BuiltinType -> Name -> ImpDecl' nm
+       IPatSyn : FC -> (vis : Visibility) ->
+                 Name -> -- pattern name
+                 List (Name, RigCount, PiInfo (RawImp' nm), RawImp' nm) -> -- parameters
+                 RawImp' nm -> -- pattern body
+                 Bool -> -- bidirectional?
+                 ImpDecl' nm
 
   %name ImpDecl' decl
 
@@ -514,6 +533,7 @@ mutual
       [] => show lvl
       _  => concat (intersperse "." topic) ++ " " ++ show lvl
     show (IBuiltin _ type name) = "%builtin " ++ show type ++ " " ++ show name
+    show (IPatSyn _ _ name _ _ _) = "%pattern " ++ show name
 
 
 export
@@ -882,7 +902,8 @@ getFC (ICoerced x _) = x
 getFC (IPrimVal x _) = x
 getFC (IHole x _) = x
 getFC (IUnifyLog x _ _) = x
-getFC (IType x) = x
+getFC (IType x _) = x
+getFC (ITypeLevel x _) = x
 getFC (IBindVar x _) = x
 getFC (IBindHere x _ _) = x
 getFC (IMustUnify x _ _) = x
@@ -914,6 +935,7 @@ namespace ImpDecl
   getFC (IPragma fc _ _) = fc
   getFC (ILog _) = EmptyFC
   getFC (IBuiltin fc _ _) = fc
+  getFC (IPatSyn fc _ _ _ _ _) = fc
 
 public export
 data Arg' nm

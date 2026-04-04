@@ -1,4 +1,14 @@
 1/1: Building IAlternativePrints (IAlternativePrints.idr)
+Warning: Main.z was declared but never defined.
+
+IAlternativePrints:33:1--33:9
+ 29 |   z : Bool
+ 30 |   z = %runElab magicScript
+ 31 |
+ 32 | -- For the whole error message
+ 33 | z : Bool
+      ^^^^^^^^
+
 Error: While processing right hand side of z. Error during reflection: Sorry, I can't find any elaboration which works. All errors:
 If the: When unifying:
     Nat

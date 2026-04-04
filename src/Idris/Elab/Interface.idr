@@ -72,7 +72,7 @@ getSig _ = Nothing
 -- TODO: Deal with default superclass implementations
 
 mkDataTy : FC -> List (Name, (RigCount, RawImp)) -> RawImp
-mkDataTy fc [] = IType fc
+mkDataTy fc [] = IType fc Nothing
 mkDataTy fc ((n, (_, ty)) :: ps)
     = IPi fc top Explicit (Just n) ty (mkDataTy fc ps)
 
@@ -92,7 +92,7 @@ mkIfaceData : {vars : _} ->
               Name -> Name -> List (Name, (RigCount, RawImp)) ->
               Maybe (List1 Name) -> List (Name, RigCount, RawImp) -> Core ImpDecl
 mkIfaceData {vars} ifc def_vis env constraints n conName ps dets meths
-    = let opts = [NoHints, UniqueSearch] ++
+    = let opts : List DataOpt = [NoHints, UniqueSearch] ++
                  maybe [] (singleton . SearchBy) dets
           pNames = map fst ps
           retty = apply (IVar vfc n) (map (IVar EmptyFC) pNames)

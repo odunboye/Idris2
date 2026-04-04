@@ -349,6 +349,7 @@ newDef fc n rig vars ty vis def
         , namedcompexpr = Nothing
         , sizeChange = []
         , schemeExpr = Nothing
+        , univParams = []
         }
 
 -- Rewrite rules, applied after type checking, for runtime code only
@@ -411,6 +412,18 @@ HasNames Name where
            pure (Resolved i)
 
 export
+HasNames UnivLevel where
+  full gam (UVar n)   = UVar <$> full gam n
+  full gam (USucc u)  = USucc <$> full gam u
+  full gam (UMax l r) = UMax <$> full gam l <*> full gam r
+  full gam ul         = pure ul
+
+  resolved gam (UVar n)   = UVar <$> resolved gam n
+  resolved gam (USucc u)  = USucc <$> resolved gam u
+  resolved gam (UMax l r) = UMax <$> resolved gam l <*> resolved gam r
+  resolved gam ul         = pure ul
+
+export
 HasNames UConstraint where
   full gam (ULT x y)
       = do x' <- full gam x; y' <- full gam y
@@ -449,10 +462,20 @@ HasNames (Term vars) where
       = pure (TDelay fc x !(full gam t) !(full gam y))
   full gam (TForce fc r y)
       = pure (TForce fc r !(full gam y))
-  full gam (TType fc (Resolved i))
+  full gam (TFix fc c b)
+      = pure (TFix fc !(full gam c) !(full gam b))
+  full gam (TLater fc c t)
+      = pure (TLater fc !(full gam c) !(full gam t))
+  full gam (TNext fc c v)
+      = pure (TNext fc !(full gam c) !(full gam v))
+  full gam (TTickAbs fc v b)
+      = pure (TTickAbs fc !(full gam v) !(full gam b))
+  full gam (TTickApp fc f a)
+      = pure (TTickApp fc !(full gam f) !(full gam a))
+  full gam (TType fc (UVar (Resolved i)))
       = do Just gdef <- lookupCtxtExact (Resolved i) gam
-                | Nothing => pure (TType fc (Resolved i))
-           pure (TType fc (fullname gdef))
+                | Nothing => pure (TType fc (UVar (Resolved i)))
+           pure (TType fc (UVar (fullname gdef)))
   full gam (Erased fc (Dotted t))
       = pure (Erased fc (Dotted !(full gam t)))
   full gam tm = pure tm
@@ -478,10 +501,21 @@ HasNames (Term vars) where
       = pure (TDelay fc x !(resolved gam t) !(resolved gam y))
   resolved gam (TForce fc r y)
       = pure (TForce fc r !(resolved gam y))
-  resolved gam (TType fc n)
+  resolved gam (TFix fc c b)
+      = pure (TFix fc !(resolved gam c) !(resolved gam b))
+  resolved gam (TLater fc c t)
+      = pure (TLater fc !(resolved gam c) !(resolved gam t))
+  resolved gam (TNext fc c v)
+      = pure (TNext fc !(resolved gam c) !(resolved gam v))
+  resolved gam (TTickAbs fc v b)
+      = pure (TTickAbs fc !(resolved gam v) !(resolved gam b))
+  resolved gam (TTickApp fc f a)
+      = pure (TTickApp fc !(resolved gam f) !(resolved gam a))
+  resolved gam (TType fc (UVar n))
       = do let Just i = getNameID n gam
-                | Nothing => pure (TType fc n)
-           pure (TType fc (Resolved i))
+                | Nothing => pure (TType fc (UVar n))
+           pure (TType fc (UVar (Resolved i)))
+  resolved gam (TType fc ul) = pure (TType fc ul)
   resolved gam (Erased fc (Dotted t))
       = pure (Erased fc (Dotted !(resolved gam t)))
   resolved gam tm = pure tm
@@ -662,11 +696,13 @@ HasNames PartialReason where
   full gam (BadCall ns) = pure $ BadCall !(traverse (full gam) ns)
   full gam (BadPath init n) = pure $ BadPath !(traverse (traversePair (full gam)) init) !(full gam n)
   full gam (RecPath loop) = pure $ RecPath !(traverse (traversePair (full gam)) loop)
+  full gam (NotProductive calls) = pure $ NotProductive !(traverse (traversePair (full gam)) calls)
 
   resolved gam NotStrictlyPositive = pure NotStrictlyPositive
   resolved gam (BadCall ns) = pure $ BadCall !(traverse (resolved gam) ns)
   resolved gam (BadPath init n) = pure $ BadPath !(traverse (traversePair (resolved gam)) init) !(resolved gam n)
   resolved gam (RecPath loop) = pure $ RecPath !(traverse (traversePair (resolved gam)) loop)
+  resolved gam (NotProductive calls) = pure $ NotProductive !(traverse (traversePair (resolved gam)) calls)
 
 export
 HasNames Terminating where
@@ -721,6 +757,7 @@ HasNames Warning where
   full gam w@(ShadowingLocalBindings {}) = pure w
   full gam (Deprecated fc x y) = Deprecated fc x <$> traverseOpt (traversePair (full gam)) y
   full gam (GenericWarn fc x) = pure (GenericWarn fc x)
+  full gam (NeverDefined fc n) = NeverDefined fc <$> full gam n
 
   resolved gam (ParserWarning fc x) = pure (ParserWarning fc x)
   resolved gam (UnreachableClause fc rho s) = UnreachableClause fc <$> resolved gam rho <*> resolved gam s
@@ -730,6 +767,7 @@ HasNames Warning where
   resolved gam w@(ShadowingLocalBindings {}) = pure w
   resolved gam (Deprecated fc x y) = Deprecated fc x <$> traverseOpt (traversePair (resolved gam)) y
   resolved gam (GenericWarn fc x) = pure (GenericWarn fc x)
+  resolved gam (NeverDefined fc n) = NeverDefined fc <$> resolved gam n
 
 export
 HasNames Error where
@@ -755,6 +793,7 @@ HasNames Error where
   full gam ImpossibleCase = pure ImpossibleCase
   full gam (LinearUsed fc k n) = LinearUsed fc k <$> full gam n
   full gam (LinearMisuse fc n x y) = LinearMisuse fc <$> full gam n <*> pure x <*> pure y
+  full gam (IrrelevantUsed fc n) = IrrelevantUsed fc <$> full gam n
   full gam (BorrowPartial fc rho s t) = BorrowPartial fc <$> full gam rho <*> full gam s <*> full gam t
   full gam (BorrowPartialType fc rho s) = BorrowPartialType fc <$> full gam rho <*> full gam s
   full gam (AmbiguousName fc xs) = AmbiguousName fc <$> traverse (full gam) xs
@@ -799,6 +838,7 @@ HasNames Error where
   full gam (BadImplicit fc x) = pure (BadImplicit fc x)
   full gam (BadRunElab fc rho s desc) = BadRunElab fc <$> full gam rho <*> full gam s <*> pure desc
   full gam (RunElabFail e) = RunElabFail <$> full gam e
+  full gam (UniverseInconsistency fc l r d) = pure (UniverseInconsistency fc l r d)
   full gam (GenericMsg fc x) = pure (GenericMsg fc x)
   full gam (GenericMsgSol fc x y z) = pure (GenericMsgSol fc x y z)
   full gam (TTCError x) = pure (TTCError x)
@@ -817,12 +857,14 @@ HasNames Error where
   full gam (NoForeignCC fc xs) = pure (NoForeignCC fc xs)
   full gam (BadMultiline fc x) = pure (BadMultiline fc x)
   full gam (Timeout x) = pure (Timeout x)
+  full gam (SafeModuleViolation fc x) = pure (SafeModuleViolation fc x)
   full gam (FailingDidNotFail fc) = pure (FailingDidNotFail fc)
   full gam (FailingWrongError fc x err) = FailingWrongError fc x <$> traverseList1 (full gam) err
   full gam (InType fc n err) = InType fc <$> full gam n <*> full gam err
   full gam (InCon n err) = InCon <$> traverse (full gam) n <*> full gam err
   full gam (InLHS fc n err) = InLHS fc <$> full gam n <*> full gam err
   full gam (InRHS fc n err) = InRHS fc <$> full gam n <*> full gam err
+  full gam (InArg fc fn x err) = InArg fc <$> maybe (pure Nothing) (\n => Just <$> full gam n) fn <*> full gam x <*> full gam err
   full gam (MaybeMisspelling err xs) = MaybeMisspelling <$> full gam err <*> pure xs
   full gam (WarningAsError wrn) = WarningAsError <$> full gam wrn
   full gam (OperatorBindingMismatch {print} fc expected actual (Left opName) rhs candidates)
@@ -854,6 +896,7 @@ HasNames Error where
   resolved gam ImpossibleCase = pure ImpossibleCase
   resolved gam (LinearUsed fc k n) = LinearUsed fc k <$> resolved gam n
   resolved gam (LinearMisuse fc n x y) = LinearMisuse fc <$> resolved gam n <*> pure x <*> pure y
+  resolved gam (IrrelevantUsed fc n) = IrrelevantUsed fc <$> resolved gam n
   resolved gam (BorrowPartial fc rho s t) = BorrowPartial fc <$> resolved gam rho <*> resolved gam s <*> resolved gam t
   resolved gam (BorrowPartialType fc rho s) = BorrowPartialType fc <$> resolved gam rho <*> resolved gam s
   resolved gam (AmbiguousName fc xs) = AmbiguousName fc <$> traverse (resolved gam) xs
@@ -898,6 +941,7 @@ HasNames Error where
   resolved gam (BadImplicit fc x) = pure (BadImplicit fc x)
   resolved gam (BadRunElab fc rho s desc) = BadRunElab fc <$> resolved gam rho <*> resolved gam s <*> pure desc
   resolved gam (RunElabFail e) = RunElabFail <$> resolved gam e
+  resolved gam (UniverseInconsistency fc l r d) = pure (UniverseInconsistency fc l r d)
   resolved gam (GenericMsg fc x) = pure (GenericMsg fc x)
   resolved gam (GenericMsgSol fc x y z) = pure (GenericMsgSol fc x y z)
   resolved gam (TTCError x) = pure (TTCError x)
@@ -916,12 +960,14 @@ HasNames Error where
   resolved gam (NoForeignCC fc xs) = pure (NoForeignCC fc xs)
   resolved gam (BadMultiline fc x) = pure (BadMultiline fc x)
   resolved gam (Timeout x) = pure (Timeout x)
+  resolved gam (SafeModuleViolation fc x) = pure (SafeModuleViolation fc x)
   resolved gam (FailingDidNotFail fc) = pure (FailingDidNotFail fc)
   resolved gam (FailingWrongError fc x err) = FailingWrongError fc x <$> traverseList1 (resolved gam) err
   resolved gam (InType fc n err) = InType fc <$> resolved gam n <*> resolved gam err
   resolved gam (InCon n err) = InCon <$> traverse (resolved gam) n <*> resolved gam err
   resolved gam (InLHS fc n err) = InLHS fc <$> resolved gam n <*> resolved gam err
   resolved gam (InRHS fc n err) = InRHS fc <$> resolved gam n <*> resolved gam err
+  resolved gam (InArg fc fn x err) = InArg fc <$> maybe (pure Nothing) (\n => Just <$> resolved gam n) fn <*> resolved gam x <*> resolved gam err
   resolved gam (MaybeMisspelling err xs) = MaybeMisspelling <$> resolved gam err <*> pure xs
   resolved gam (WarningAsError wrn) = WarningAsError <$> resolved gam wrn
   resolved gam (OperatorBindingMismatch {print} fc expected actual (Left opName) rhs candidates)
@@ -1193,14 +1239,6 @@ showSimilarNames ns nm str kept
     Nothing
 
 
-getVisibility : {auto c : Ref Ctxt Defs} ->
-                FC -> Name -> Core (WithDefault Visibility Private)
-getVisibility fc n
-    = do defs <- get Ctxt
-         Just def <- lookupCtxtExact n (gamma defs)
-              | Nothing => throw (UndefinedName fc n)
-         pure $ visibility def
-
 maybeMisspelling : {auto c : Ref Ctxt Defs} ->
                    Error -> Name -> Core a
 maybeMisspelling err nm = do
@@ -1219,6 +1257,15 @@ undefinedName : {auto c : Ref Ctxt Defs} ->
 undefinedName loc nm = maybeMisspelling (UndefinedName loc nm) nm
 
 -- Throw a NoDeclaration exception. But try to find similar names first.
+export
+getVisibility : {auto c : Ref Ctxt Defs} ->
+                FC -> Name -> Core (WithDefault Visibility Private)
+getVisibility fc n
+    = do defs <- get Ctxt
+         Just def <- lookupCtxtExact n (gamma defs)
+              | Nothing => maybeMisspelling (UndefinedName fc n) n
+         pure $ visibility def
+
 export
 noDeclaration : {auto c : Ref Ctxt Defs} ->
                 FC -> Name -> Core a
@@ -1371,6 +1418,7 @@ addBuiltin n ty tot op
          , namedcompexpr = Nothing
          , sizeChange = []
          , schemeExpr = Nothing
+         , univParams = []
          }
 
 export
@@ -1674,6 +1722,18 @@ setTerminating loc n tot
          Just def <- lookupCtxtExact n (gamma defs)
               | Nothing => undefinedName loc n
          ignore $ addDef n ({ totality->isTerminating := tot } def)
+
+export
+setNoPositivity : {auto c : Ref Ctxt Defs} ->
+                  FC -> Name -> Bool -> Core ()
+setNoPositivity fc tyn u
+    = do defs <- get Ctxt
+         Just g <- lookupCtxtExact tyn (gamma defs)
+              | _ => undefinedName fc tyn
+         let TCon a ps ds fl cons ms det = definition g
+              | _ => throw (GenericMsg fc (show (fullname g) ++ " is not a type constructor [setNoPositivity]"))
+         let fl' = { noPositivity := u } fl
+         updateDef tyn (const (Just (TCon a ps ds fl' cons ms det)))
 
 export
 getTotality : {auto c : Ref Ctxt Defs} ->

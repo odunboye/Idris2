@@ -1,4 +1,14 @@
 1/1: Building refdecl (refdecl.idr)
+Warning: Main.bad was declared but never defined.
+
+refdecl:12:1--12:8
+ 08 |                  mkMult x = x * ~(v) ]
+ 09 |
+ 10 | %runElab mkDecls `(94)
+ 11 |
+ 12 | bad : a
+      ^^^^^^^
+
 Error: While processing right hand side of bad. When unifying:
     Elab ()
 and:

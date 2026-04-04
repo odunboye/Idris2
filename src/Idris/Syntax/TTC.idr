@@ -51,19 +51,32 @@ TTC Fixity where
              _ => corrupt "Fixity"
 
 export
+TTC ImportSpec where
+  toBuf Unrestricted = tag 0
+  toBuf (Hiding ns) = do tag 1; toBuf ns
+  toBuf (Explicit ns) = do tag 2; toBuf ns
+  fromBuf = case !getTag of
+              0 => pure Unrestricted
+              1 => do ns <- fromBuf; pure (Hiding ns)
+              2 => do ns <- fromBuf; pure (Explicit ns)
+              _ => corrupt "ImportSpec"
+
+export
 TTC Import where
-  toBuf (MkImport loc reexport path nameAs)
+  toBuf (MkImport loc reexport path nameAs spec)
     = do toBuf loc
          toBuf reexport
          toBuf path
          toBuf nameAs
+         toBuf spec
 
   fromBuf
     = do loc <- fromBuf
          reexport <- fromBuf
          path <- fromBuf
          nameAs <- fromBuf
-         pure (MkImport loc reexport path nameAs)
+         spec <- fromBuf
+         pure (MkImport loc reexport path nameAs spec)
 
 export
 TTC BindingModifier where
@@ -95,6 +108,22 @@ TTC FixityInfo where
 
 
 export
+TTC PatSynInfo where
+  toBuf psi
+      = do toBuf psi.fc
+           toBuf psi.vis
+           toBuf psi.params
+           toBuf psi.body
+           toBuf psi.bidirectional
+  fromBuf
+      = do fc     <- fromBuf
+           vis    <- fromBuf
+           params <- fromBuf
+           body   <- fromBuf
+           bidir  <- fromBuf
+           pure $ MkPatSynInfo fc vis Nothing params body bidir
+
+export
 TTC SyntaxInfo where
   toBuf syn
       = do toBuf (ANameMap.toList (fixities syn))
@@ -109,6 +138,7 @@ TTC SyntaxInfo where
            toBuf (bracketholes syn)
            toBuf (startExpr syn)
            toBuf (holeNames syn)
+           toBuf (ANameMap.toList (patSyns syn))
 
   fromBuf
       = do fix <- fromBuf
@@ -119,6 +149,7 @@ TTC SyntaxInfo where
            bhs <- fromBuf
            start <- fromBuf
            hnames <- fromBuf
+           patsyns <- fromBuf
            pure $ MkSyntax (fromList fix)
                    [] (fromList moddstr) (fromList modexpts)
                    [] (fromList ifs)
@@ -126,3 +157,5 @@ TTC SyntaxInfo where
                    bhs
                    [] start
                    hnames
+                   (fromList patsyns)
+                   empty -- patSynSigs: ephemeral, not serialized

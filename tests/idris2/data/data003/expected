@@ -1,4 +1,10 @@
 1/1: Building Test (Test.idr)
+Warning: Main.foo was declared but never defined.
+
+Test:3:1--4:15
+ 3 | total
+ 4 | foo : Bar -> a
+
 Error: foo x is not a valid impossible case.
 
 Test:5:1--5:17
