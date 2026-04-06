@@ -8,6 +8,7 @@ import Core.Options
 import Core.Value
 
 import Libraries.Data.List.SizeOf
+import Libraries.Data.NameMap
 import Libraries.Data.SparseMatrix
 
 import Data.String
@@ -466,6 +467,12 @@ containsResolvedRefInDef idx (PMDef _ _ _ _ clauses)
     = any (\(_ ** (_, _, rhs)) => containsResolvedRef idx rhs) clauses
 containsResolvedRefInDef _ _ = False
 
+||| Check if two names share the same top-level namespace.
+||| Names in the same namespace could form call cycles.
+sameNS : Name -> Name -> Bool
+sameNS (NS ns1 _) (NS ns2 _) = ns1 == ns2
+sameNS _ _                   = True  -- unqualified: treat as same module
+
 export
 calculateSizeChange : {auto c : Ref Ctxt Defs} ->
                       FC -> Name -> Core (List SCCall)
@@ -474,11 +481,24 @@ calculateSizeChange loc n
          defs <- get Ctxt
          Just (idx, def) <- lookupCtxtExactI n (gamma defs)
               | Nothing => undefinedName loc n
-         -- Quick check: if the function doesn't reference itself at all,
-         -- it can't be recursive, so skip the expensive analysis.
-         -- We use the resolved index since terms use Resolved names.
-         if not (containsResolvedRefInDef idx (definition def))
+         -- Optimisation: if the function has no same-namespace callees
+         -- and doesn't directly reference itself, it cannot be part of
+         -- a call cycle in this module. Skip the expensive normalisation
+         -- and size-comparison analysis.
+         -- We use refersToM (populated by calcRefs before us).
+         -- When we skip, we still record all callees as SC calls with
+         -- Unknown size change so that `:di` display works correctly.
+         canSkip <- do fullN <- toFullNames n
+                       case refersToM def of
+                         Nothing   => pure False  -- not yet computed, be safe
+                         Just refs => do
+                           let noDirect = not (containsResolvedRefInDef idx (definition def))
+                           let noSameNS = not (any (sameNS fullN) (keys refs))
+                           pure (noDirect && noSameNS)
+         if canSkip
             then do logC "totality.termination.sizechange" 7 $
                       pure $ "Skipping non-recursive: " ++ show !(toFullNames n)
-                    pure []
+                    -- Still record callees with Unknown change for :di display
+                    let callees = maybe [] keys (refersToM def)
+                    pure $ map (\c => MkSCCall c (fromListList []) emptyFC) callees
             else getSC defs (definition def)

@@ -97,10 +97,31 @@ processDecls decls
              | Just err => pure (if null errs then [err] else errs)
          pure errs
 
--- Emit a NeverDefined warning for every name in the current module's `toSave`
--- set that was declared but never defined (no clauses provided).  We check
--- every name in `toSave` — the set of names added to the TTC by the current
--- module — so imported names are never reported.
+-- Names intentionally forward-declared in the compiler source
+-- and defined in a later module.  Suppressed from NeverDefined.
+export
+knownForwardDecls : List Name
+knownForwardDecls
+  = [ NS (mkNamespace "Core.Context")     (UN $ Basic "decode")
+    , NS (mkNamespace "Core.Unify")       (UN $ Basic "search")
+    , NS (mkNamespace "TTImp.Elab.Check") (UN $ Basic "check")
+    , NS (mkNamespace "TTImp.Elab.Check") (UN $ Basic "checkImp")
+    , NS (mkNamespace "TTImp.Elab.Check") (UN $ Basic "processDecl")
+    ]
+
+-- Warn for every name in the current module's toSave set that was declared
+-- but never defined (no clauses).  Both pure forward declarations (ForwardDecl
+-- flag still set) and names whose clause elaboration was attempted but failed
+-- (ForwardDecl cleared, definition still None) are handled in a single
+-- traversal so that warning order matches declaration order in the module.
+--
+-- All warnings go through recordWarning rather than the immediate emitWarning
+-- so they are queued alongside other per-declaration warnings (e.g.
+-- ShadowingLocalBindings) and emitted together in the correct order when
+-- emitWarningsAndErrors flushes the queue.
+--
+-- Compiler-internal cross-module forward declarations (knownForwardDecls)
+-- are excluded to avoid spurious warnings during a self-hosted build.
 checkNeverDefined : {auto c : Ref Ctxt Defs} ->
                     Core ()
 checkNeverDefined
@@ -109,7 +130,7 @@ checkNeverDefined
   where
     check : Name -> Core ()
     check n
-        = when (isUserName n) $ do
+        = when (isUserName n && not (n `elem` knownForwardDecls)) $ do
             defs <- get Ctxt
             Just gdef <- lookupCtxtExact n (gamma defs)
               | Nothing => pure ()
