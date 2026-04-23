@@ -398,6 +398,14 @@ integer_switch (MkAConstAlt c _  :: _) =
         (Ch x) => True
         _ => False
 
+-- True when the constant-case alternatives are BI (arbitrary-precision Integer)
+-- literals.  These cannot be compared via idris2_extractInt (int64 truncation)
+-- and require the idris2_integer_eq_literal runtime helper instead.
+bigint_switch : List AConstAlt -> Bool
+bigint_switch [] = False
+bigint_switch (MkAConstAlt (BI _) _ :: _) = True
+bigint_switch _ = False
+
 const2Integer : Constant -> Integer -> String
 const2Integer c i =
     case c of
@@ -650,13 +658,30 @@ mutual
         env <- get EnvTracker
         case integer_switch alts of
             True => do
-                tmpint <- getNewVarThatWillNotBeFreedAtEndOfBlock
-                emit emptyFC "int64_t \{tmpint} = idris2_extractInt(\{sc'});"
-                _ <- foldlC (\els, (MkAConstAlt c body) => do
-                    emit emptyFC "\{els}if (\{tmpint} == \{const2Integer c 0}) {"
-                    concaseBody env switchReturnVar "" [] body tailPosition
-                    pure "} else ") "" alts
-                pure ()
+                if bigint_switch alts
+                   then do
+                       -- BI (arbitrary-precision Integer) literals must not be
+                       -- compared via idris2_extractInt, which truncates to
+                       -- int64_t and silently gives wrong results for values
+                       -- outside [-2^63, 2^63-1].  Use the string-based helper
+                       -- which handles GMP and no-GMP modes correctly.
+                       _ <- foldlC (\els, (MkAConstAlt c body) => do
+                           case c of
+                               BI x => emit emptyFC
+                                   "\{els}if (idris2_integer_eq_literal(\{sc'}, \{cStringQuoted (show x)})) {"
+                               _ => throw $ InternalError
+                                   "[refc] bigint_switch True but non-BI constant in AConstCase"
+                           concaseBody env switchReturnVar "" [] body tailPosition
+                           pure "} else ") "" alts
+                       pure ()
+                   else do
+                       tmpint <- getNewVarThatWillNotBeFreedAtEndOfBlock
+                       emit emptyFC "int64_t \{tmpint} = idris2_extractInt(\{sc'});"
+                       _ <- foldlC (\els, (MkAConstAlt c body) => do
+                           emit emptyFC "\{els}if (\{tmpint} == \{const2Integer c 0}) {"
+                           concaseBody env switchReturnVar "" [] body tailPosition
+                           pure "} else ") "" alts
+                       pure ()
 
             False => do
                 -- Emit a one-shot tag guard before the comparison chain.

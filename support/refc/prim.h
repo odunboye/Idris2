@@ -19,6 +19,12 @@ extern Value_String const idris2_predefined_codegenstring;
   ((Value *)&idris2_predefined_codegenstring)
 Value *idris2_crash(Value *msg);
 
+/* Compare a Value_Integer against a decimal-string literal.
+ * Returns 1 if equal, 0 otherwise.
+ * Used by AConstCase bignum pattern matching to avoid int64 truncation:
+ * previously idris2_extractInt truncated any Integer > INT64_MAX silently. */
+int idris2_integer_eq_literal(Value *v, const char *lit);
+
 // Array
 
 Value *idris2_Data_IOArray_Prims_prim__newArray(Value *, Value *, Value *,
