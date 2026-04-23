@@ -52,10 +52,22 @@ typedef Value *(*const FUN16)(Value *, Value *, Value *, Value *, Value *,
                               Value *);
 typedef Value *(*const FUNStar)(Value **);
 
-/* The closure dispatch below intentionally casts ClosureFun to FUN1..FUN16 to
- * implement runtime-arity dispatch.  This is a well-known C idiom that is
- * undefined behaviour in the standard but works on all targeted platforms;
- * suppress the compiler's cast-function-type warning for this function only. */
+/* The closure dispatch below intentionally casts ClosureFun (Value*(*)()) to
+ * FUN1..FUN16 (Value*(*)(Value*, ...)) to implement runtime-arity dispatch.
+ *
+ * This is formally undefined behaviour under the C standard (incompatible
+ * function pointer types), but is safe in practice because:
+ *   (a) All targeted platforms (x86-64, AArch64, RISC-V, WASM) use a single
+ *       calling convention where extra arguments are passed in registers or on
+ *       the stack and a callee that accepts fewer arguments simply ignores them.
+ *   (b) The codegen guarantees that every closure is called with exactly the
+ *       arity it was created with, so no mismatch can arise at runtime.
+ *   (c) LTO/devirtualization cannot see through the cast at this call site
+ *       because the function pointer is stored in a struct and loaded at
+ *       runtime; no compiler currently optimises across such a cast.
+ *
+ * The pragmas below suppress -Wcast-function-type / -Wcast-function-type-mismatch
+ * only for this function so the rest of the codebase still gets the warning. */
 #if defined(__clang__)
 #pragma clang diagnostic push
 #pragma clang diagnostic ignored "-Wcast-function-type-mismatch"

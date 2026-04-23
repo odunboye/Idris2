@@ -126,6 +126,12 @@ showInt64Min x = if x == -9223372036854775808
     else "INT64_C("++ show x ++")"
 
 cPrimType : PrimType -> String
+-- Idris2 specifies Int as "at least the platform native word width, minimum
+-- 64-bit".  The RefC backend unconditionally maps it to int64_t.  This is
+-- intentional: it avoids ABI surprises on 32-bit targets and matches the
+-- behaviour of every other Idris2 backend.  Idris code that calls C via FFI
+-- and needs to match C `int` (32-bit on all common ABIs) should use Int32
+-- rather than Int.
 cPrimType IntType = "Int64"
 cPrimType Int8Type = "Int8"
 cPrimType Int16Type = "Int16"
@@ -579,14 +585,23 @@ mutual
         -- CFStruct stubs are generated without a namespace prefix, so use pn.
         -- All other primitives match the support library's fully-qualified names.
         let cfstructPrims : List String = ["prim__getField", "prim__setField"]
-        pn <- case p of
+        -- Previously threw InternalError for unknown primitives, aborting the
+        -- compiler.  Now we log a warning and emit a runtime crash stub instead,
+        -- consistent with how MkAForeign with no C/RefC binding is handled.
+        let unknownPrim : Core String = do
+                log "compiler.refc" 1 $
+                    "[refc] Unknown external primitive: " ++ cName p ++
+                    ". A runtime crash stub will be emitted."
+                pure $ "idris2_crash(idris2_mkString((char*)\{cStringQuoted (\"[refc] Unknown primitive called at runtime: \" ++ show p)}))"
+        case p of
             NS _ (UN (Basic pn)) =>
-               if elem pn prims then pure pn
-               else throw $ InternalError $ "[refc] Unknown primitive: " ++ cName p
-            _ => throw $ InternalError $ "[refc] Unknown primitive: " ++ cName p
-        let callName = if elem pn cfstructPrims then pn else cName p
-        emit fc $ "// call to external primitive " ++ callName
-        pure $ "idris2_\{callName}("++ showSep ", " (map varName args) ++")"
+                if elem pn prims
+                   then do
+                       let callName = if elem pn cfstructPrims then pn else cName p
+                       emit fc $ "// call to external primitive " ++ callName
+                       pure $ "idris2_\{callName}("++ showSep ", " (map varName args) ++")"
+                   else unknownPrim
+            _ => unknownPrim
 
     cStatementsFromANF (AConCase fc sc alts mDef) tailPosition = do
         let sc' = varName sc
@@ -644,6 +659,24 @@ mutual
                 pure ()
 
             False => do
+                -- Emit a one-shot tag guard before the comparison chain.
+                -- If a compiler bug routes a value of the wrong type here the
+                -- IDRIS2_REFC_VERIFY fires with the actual tag rather than
+                -- producing undefined behaviour from the unchecked cast below.
+                case alts of
+                    (MkAConstAlt (Str _) _ :: _) =>
+                        emit emptyFC $
+                            "IDRIS2_REFC_VERIFY(((Value *)\{sc'})->header.tag == STRING_TAG," ++
+                            " \"[refc] AConstCase: expected Value_String (STRING_TAG=%d)" ++
+                            " but got tag %d\", STRING_TAG," ++
+                            " (int)((Value *)\{sc'})->header.tag);"
+                    (MkAConstAlt (Db _) _ :: _) =>
+                        emit emptyFC $
+                            "IDRIS2_REFC_VERIFY(((Value *)\{sc'})->header.tag == DOUBLE_TAG," ++
+                            " \"[refc] AConstCase: expected Value_Double (DOUBLE_TAG=%d)" ++
+                            " but got tag %d\", DOUBLE_TAG," ++
+                            " (int)((Value *)\{sc'})->header.tag);"
+                    _ => pure ()
                 _ <- foldlC (\els, (MkAConstAlt c body) => do
                     case c of
                         Str x => emit emptyFC "\{els}if (! strcmp(\{cStringQuoted x}, ((Value_String *)\{sc'})->str)) {"
@@ -700,7 +733,11 @@ mutual
             WorldVal => pure "(NULL /* World */)"
 
     cStatementsFromANF (AErased fc) _ = pure "NULL"
-    cStatementsFromANF (ACrash fc x) _ = pure "(NULL /* CRASH */)"
+    -- ACrash carries the error message as a plain String (not an ANF expression).
+    -- Previously this returned NULL, which silently discarded the message and
+    -- caused a null-pointer dereference instead of a clean abort.
+    cStatementsFromANF (ACrash fc x) _ =
+        pure $ "idris2_crash(idris2_mkString((char*)\{cStringQuoted x}))"
 
 addCommaToList : List String -> List String
 addCommaToList [] = []
@@ -881,6 +918,10 @@ cTypeOfCFType CFWorld         = "void *"
 cTypeOfCFType (CFFun x y)     = "void *"
 cTypeOfCFType (CFIORes x)     = "void *"
 cTypeOfCFType (CFStruct x ys) = x ++ " *"
+-- SAFETY: CFUser is passed as raw void*.  No boxing, tag-checking, or type
+-- verification is performed at the FFI boundary.  The caller is responsible
+-- for ensuring the C-side value and the Idris CFUser annotation are
+-- compatible.  A type mismatch causes undefined behaviour.
 cTypeOfCFType (CFUser x ys)   = "void *"
 cTypeOfCFType n = assert_total $ idris_crash ("INTERNAL ERROR: Unknown FFI type in C backend: " ++ show n)
 
@@ -938,6 +979,8 @@ extractValue _ (CFFun x y)      varName =
 extractValue c (CFIORes x)      varName = extractValue c x varName
 extractValue _ (CFStruct x xs)  varName = "((Value_Pointer*)" ++ varName ++ ")->p"
 -- not really total but this way this internal error does not contaminate everything else
+-- SAFETY: CFUser is identity-passed as Value* with no boxing or tag check.
+-- Type correctness is the caller's responsibility (see cTypeOfCFType CFUser).
 extractValue _ (CFUser x xs)    varName = "(Value*)" ++ varName
 extractValue _ n _ = assert_total $ idris_crash ("INTERNAL ERROR: Unknown FFI type in C backend: " ++ show n)
 
@@ -962,6 +1005,7 @@ packCFType CFWorld         _       = "(Value *)NULL"
 packCFType (CFFun x y)     varName = "idris2_makePointer((void *)" ++ varName ++ ")"
 packCFType (CFIORes x)     varName = packCFType x varName
 packCFType (CFStruct x xs) varName = "idris2_makePointer(" ++ varName ++ ")"
+-- SAFETY: CFUser is identity-passed with no boxing.  See extractValue CFUser.
 packCFType (CFUser x xs)   varName = varName
 packCFType n _ = assert_total $ idris_crash ("INTERNAL ERROR: Unknown FFI type in C backend: " ++ show n)
 
@@ -1298,6 +1342,10 @@ createCFunctions n (MkAForeign ccs fargs ret) = do
           -- printing a generic "missing FFI" message.
           -- Use additionalFFIHelper (not additionalFFIStub) to avoid emitting a
           -- function pointer that would conflict with the Value* forward declaration.
+          log "compiler.refc" 1 $
+            "Warning: \{show n} has no \"C:\" or \"RefC:\" foreign binding. " ++
+            "A stub will be emitted that prints an error and calls exit(1) at runtime. " ++
+            "Add a %foreign \"C:your_func\" or \"RefC:your_func\" annotation to fix this."
           emit EmptyFC $ additionalFFIHelper n fargs ret
           let fnDef = "Value *" ++ (cName n) ++ "(" ++ showSep ", " (replicate (length fargs) "Value *") ++ ");"
           update FunctionDefinitions $ \otherDefs => (fnDef ++ "\n") :: otherDefs
@@ -1434,7 +1482,7 @@ compileExprInc c s outputDir tm outfile = do
     defs <- get Ctxt
     case lookup RefC (allIncData defs) of
       Nothing => do
-        coreLift $ putStrLn "Missing incremental compile data for refc, reverting to whole program compilation"
+        log "compiler.refc" 5 "Missing incremental compile data for refc, reverting to whole program compilation"
         compileExprWhole c s outputDir tm outfile
       Just (mods, _) => do
         -- Generate a tiny main-only C file that calls into the pre-compiled modules.
@@ -1498,7 +1546,11 @@ compileExpr ANF c s _ outputDir tm outfile = do
          -- was removed from incrementalCGs (most likely because the standard
          -- libraries have not yet been compiled with IDRIS2_INC_CGS=refc).
          mInc <- coreLift $ idrisGetEnv "IDRIS2_INC_CGS"
-         let requestedInc = maybe False (isInfixOf "refc") mInc
+         -- Split on commas and whitespace so "refc" is matched as a whole
+         -- token: IDRIS2_INC_CGS=refc, IDRIS2_INC_CGS=refc,chez, etc.
+         -- Previously used isInfixOf which matched "not-refc" or "refc-foo".
+         let cgs = maybe [] (words . pack . map (\c => if c == ',' then ' ' else c) . unpack) mInc
+         let requestedInc = elem "refc" cgs
          when (requestedInc && not (wholeProgram sesh)) $
            coreLift $ putStrLn $
              "Note [refc]: incremental compilation requested but not active. " ++
