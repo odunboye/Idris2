@@ -298,8 +298,18 @@ static size_t cc_roots_cap = 0;
  * invoked at depth 1 (the outermost call), never from within a recursive free
  * traversal.  Triggering it mid-recursion lets markGrey trial-decrement
  * refcounts of objects that the ongoing recursion is still iterating over,
- * which corrupts the traversal and causes double-frees. */
+ * which corrupts the traversal and causes double-frees.
+ *
+ * This is per-thread state: the "outermost call" invariant is per-thread
+ * (each worker has its own recursive free traversal).  A shared int would
+ * let thread A suppress or trigger collection based on thread B's depth,
+ * which is both racy and semantically wrong.  Use _Thread_local (C11) when
+ * threading is enabled; fall back to plain static otherwise. */
+#ifndef IDRIS2_NO_THREADS
+static _Thread_local int idris2_removeRef_depth = 0;
+#else
 static int idris2_removeRef_depth = 0;
+#endif
 
 static void cc_roots_push(Value *v) {
   if (cc_roots_len == cc_roots_cap) {
