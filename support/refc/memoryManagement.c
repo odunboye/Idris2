@@ -890,27 +890,47 @@ Value_Bits64 const idris2_predefined_Bits64[100] = {
 Value_String const idris2_predefined_nullstring = {IDRIS2_STOCKVAL(STRING_TAG),
                                                    ""};
 
-static bool idris2_predefined_integer_initialized = false;
 Value_Integer idris2_predefined_Integer[100];
+
+static void idris2_init_predefined_integers(void) {
+  for (int i = 0; i < 100; ++i) {
+    idris2_predefined_Integer[i].header.refCounter = IDRIS2_VP_REFCOUNTER_MAX;
+    idris2_predefined_Integer[i].header.tag = INTEGER_TAG;
+#ifndef IDRIS2_NO_GMP
+    /* Use the fast path for predefined integers — no GMP allocation. */
+    idris2_predefined_Integer[i].header.reserved = 1;
+    IDRIS2_INT_FAST(&idris2_predefined_Integer[i]) = (int64_t)i;
+#else
+    idris2_predefined_Integer[i].header.reserved = 0;
+    idris2_predefined_Integer[i].i = (int64_t)i;
+#endif
+  }
+}
+
+/* Lazy init guard.  The previous plain-bool check was racy: two threads
+ * could both observe `false`, both flip it to `true`, and both run the loop.
+ * The writes are idempotent in practice (always the same bytes), so the
+ * race was harmless in observed behaviour, but undefined under C11.
+ *
+ * Use pthread_once when threads are enabled (canonical, portable, and
+ * pthread is already linked).  Single-threaded builds keep the simple bool. */
+#ifndef IDRIS2_NO_THREADS
+static pthread_once_t idris2_predefined_integer_once = PTHREAD_ONCE_INIT;
+#else
+static bool idris2_predefined_integer_initialized = false;
+#endif
 
 Value *idris2_getPredefinedInteger(int n) {
   IDRIS2_REFC_VERIFY(n >= 0 && n < 100,
                      "invalid range of predefined integers.");
-
+#ifndef IDRIS2_NO_THREADS
+  pthread_once(&idris2_predefined_integer_once,
+               idris2_init_predefined_integers);
+#else
   if (!idris2_predefined_integer_initialized) {
     idris2_predefined_integer_initialized = true;
-    for (int i = 0; i < 100; ++i) {
-      idris2_predefined_Integer[i].header.refCounter = IDRIS2_VP_REFCOUNTER_MAX;
-      idris2_predefined_Integer[i].header.tag = INTEGER_TAG;
-#ifndef IDRIS2_NO_GMP
-      /* Use the fast path for predefined integers — no GMP allocation. */
-      idris2_predefined_Integer[i].header.reserved = 1;
-      IDRIS2_INT_FAST(&idris2_predefined_Integer[i]) = (int64_t)i;
-#else
-      idris2_predefined_Integer[i].header.reserved = 0;
-      idris2_predefined_Integer[i].i = (int64_t)i;
-#endif
-    }
+    idris2_init_predefined_integers();
   }
+#endif
   return (Value *)&idris2_predefined_Integer[n];
 }
