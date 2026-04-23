@@ -38,23 +38,8 @@ Value *idris2_Data_IOArray_Prims_prim__arraySet(Value *, Value *, Value *,
 Value *idris2_Prelude_IO_prim__onCollect(Value *, Value *, Value *, Value *);
 Value *idris2_Prelude_IO_prim__onCollectAny(Value *, Value *, Value *);
 
-// Threads
-Value *System_Concurrency_Raw_prim__mutexRelease(Value *, Value *);
-
-Value *System_Concurrency_Raw_prim__mutexAcquire(Value *, Value *);
-
-Value *System_Concurrency_Raw_prim__makeMutex(Value *);
-
-Value *System_Concurrency_Raw_prim__makeCondition(Value *);
-
-Value *System_Concurrency_Raw_prim__conditionWait(Value *, Value *, Value *);
-
-Value *System_Concurrency_Raw_prim__conditionWaitTimeout(Value *, Value *,
-                                                         Value *, Value *);
-
-Value *System_Concurrency_Raw_prim__conditionSignal(Value *, Value *);
-
-Value *System_Concurrency_Raw_prim__conditionBroadcast(Value *, Value *);
+/* Concurrency primitives live in concurrency.h under the refc_* naming
+ * used by libs/base/System/Concurrency.idr — no declarations here. */
 
 extern char const idris2_constr_Int[];
 extern char const idris2_constr_Int8[];
