@@ -71,9 +71,11 @@ static Value *idris2_struct_get_field(idris2_struct_t *desc, void *ptr,
       return (Value *)idris2_makePointer(*(void **)base);
     }
   }
-  fprintf(stderr, "ERROR: prim__getField: unknown field '%s' in struct '%s'\n",
-          fname, desc->name);
-  exit(1);
+  /* Use IDRIS2_REFC_VERIFY so the failure honours IDRIS2_NO_STDIO and
+   * IDRIS2_ABORT hooks instead of writing to stderr / calling exit directly. */
+  IDRIS2_REFC_VERIFY(0, "prim__getField: unknown field '%s' in struct '%s'",
+                     fname, desc->name);
+  return NULL; /* unreachable */
 }
 
 static void idris2_struct_set_field(idris2_struct_t *desc, void *ptr,
@@ -123,9 +125,9 @@ static void idris2_struct_set_field(idris2_struct_t *desc, void *ptr,
       return;
     }
   }
-  fprintf(stderr, "ERROR: prim__setField: unknown field '%s' in struct '%s'\n",
-          fname, desc->name);
-  exit(1);
+  /* See idris2_struct_get_field: honour IDRIS2_NO_STDIO / IDRIS2_ABORT hooks. */
+  IDRIS2_REFC_VERIFY(0, "prim__setField: unknown field '%s' in struct '%s'",
+                     fname, desc->name);
 }
 
 /* -----------------------------------------------------------------------

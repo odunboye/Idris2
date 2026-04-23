@@ -70,7 +70,10 @@ Value *idris2_crash(Value *msg) {
   IDRIS2_WRITE_STDERR("ERROR: ");
   IDRIS2_WRITE_STDERR(str->str);
   IDRIS2_WRITE_STDERR("\n");
-  exit(1);
+  /* Use IDRIS2_ABORT so that IDRIS2_NO_STDIO / custom abort hooks are
+   * honoured, matching the pattern used by IDRIS2_REFC_VERIFY.
+   * Previously this called exit(1) directly, bypassing the hook. */
+  IDRIS2_ABORT();
 }
 
 /* Compare a Value_Integer against a decimal-string literal.

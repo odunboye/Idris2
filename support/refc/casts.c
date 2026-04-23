@@ -5,6 +5,12 @@
 
 Value *idris2_cast_String_to_Char_impl(Value *s) {
   const char *str = ((Value_String *)s)->str;
+  /* Empty-string guard: utf8_decode on an empty buffer reads past the
+   * '\0' terminator and produces an indeterminate codepoint.  Return
+   * '\0' so that cast "" to Char is well-defined rather than UB.
+   * The Idris-level cast is partial; this is a runtime safety net. */
+  if (str == NULL || str[0] == '\0')
+    return idris2_mkChar(0);
   uint32_t cp;
   utf8_decode(str, &cp);
   return idris2_mkChar(cp);
