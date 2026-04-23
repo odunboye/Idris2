@@ -1468,6 +1468,31 @@ generateCSourceFile defs outn =
      _ <- newRef CallbackDecls (the (SortedMap String (List CFType, CFType, Bool)) empty)
      traverse_ (uncurry $ createCFunctions {additionalFFILangs}) defs
      emitCallbackCode
+     -- Wave 7, Item 5: warn when CFFun callbacks were collected but libffi is
+     -- absent.  The generated idris2_make_cb_* stubs compile cleanly but call
+     -- idris2_missing_ffi() at runtime, terminating the program.  Programs
+     -- that only use "RefC:" bindings (Value_Closure* directly) are unaffected.
+     do directives <- getDirectives RefC
+        noFfi <- coreLift $ needsNoFfi directives
+        callbacks <- get CallbackDecls
+        when (noFfi && not (null (SortedMap.toList callbacks))) $
+          log "compiler.refc" 1 $
+            "[refc] Warning: " ++ show (length (SortedMap.toList callbacks)) ++
+            " CFFun callback signature(s) were compiled but libffi is disabled " ++
+            "(no-ffi directive or WASM/bare-metal target).  Any Idris closure " ++
+            "passed to C as a callback will call idris2_missing_ffi() and abort " ++
+            "at runtime.  Switch to %foreign \"RefC:...\" bindings to receive " ++
+            "Value_Closure* directly without libffi."
+        -- Wave 7, Item 4: warn when no-GMP mode is active.  In this mode the
+        -- Integer type is silently backed by int64_t instead of GMP arbitrary-
+        -- precision integers.  Overflow wraps without error or exception.
+        noGmp <- coreLift $ needsNoGmp directives
+        when noGmp $
+          log "compiler.refc" 1 $
+            "[refc] Note: GMP is disabled (no-gmp directive, WASM, or bare-metal " ++
+            "target).  The Integer type is backed by int64_t; values outside " ++
+            "[-2^63, 2^63-1] will overflow silently.  Use fixed-width integer " ++
+            "types (Int64, Bits64) where overflow semantics matter."
      emitStructCode (not withMain) -- modular = True when no main, False for whole-program
      header -- added after the definition traversal in order to add all encountered function defintions
      when withMain footer
