@@ -229,7 +229,7 @@ Value *idris2_newReference(Value *source) {
       atomic_load_explicit(&source->header.refCounter, memory_order_relaxed) !=
           IDRIS2_VP_REFCOUNTER_MAX) {
     IDRIS2_INC_MEMSTAT(n_actualNewReference);
-    uint16_t prev = atomic_fetch_add_explicit(&source->header.refCounter, 1,
+    uint32_t prev = atomic_fetch_add_explicit(&source->header.refCounter, 1,
                                               memory_order_relaxed);
     if (prev + 1 == IDRIS2_VP_REFCOUNTER_MAX)
       IDRIS2_INC_MEMSTAT(n_immortalized);
@@ -267,10 +267,11 @@ Value *idris2_newReference(Value *source) {
 #define CC_SET_BUFFERED(v) ((v)->header.reserved |= CC_BUFFERED_BIT)
 #define CC_CLR_BUFFERED(v) ((v)->header.reserved &= (uint8_t)~CC_BUFFERED_BIT)
 
-/* Immortal values (refCounter == UINT16_MAX) may reside in read-only memory
- * (e.g. predefined constants in .rodata on macOS/arm64).  Any attempt to
- * atomically modify their refCounter causes EXC_BAD_ACCESS / Bus error.
- * These helpers perform the modification only for non-immortal values. */
+/* Immortal values (refCounter == IDRIS2_VP_REFCOUNTER_MAX == UINT32_MAX) may
+ * reside in read-only memory (e.g. predefined constants in .rodata on
+ * macOS/arm64).  Any attempt to atomically modify their refCounter causes
+ * EXC_BAD_ACCESS / Bus error.  These helpers skip the modification for
+ * immortal values. */
 #define CC_CHILD_DEC(c)                                                        \
   do {                                                                         \
     if (atomic_load_explicit(&(c)->header.refCounter, memory_order_relaxed) != \

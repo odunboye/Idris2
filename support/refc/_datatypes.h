@@ -51,8 +51,15 @@ typedef struct {
   // This 'immortalization' feature is also utilized to prevent statically
   // allocated objects from being destroyed.
   // The counter is atomic so that concurrent threads can share Values safely.
-#define IDRIS2_VP_REFCOUNTER_MAX UINT16_MAX
-  _Atomic uint16_t refCounter;
+  //
+  // Widened from uint16_t to uint32_t (max ~4 billion refs instead of 65535).
+  // Previously, heavily-shared values in long-running servers or multi-threaded
+  // programs could saturate at UINT16_MAX and be permanently leaked — the
+  // immortalization that protects read-only constants became a memory leak for
+  // ordinary values that happened to be referenced 65535+ times.
+  // NOTE: This is an ABI change.  Rebuild libidris2_refc.a after updating.
+#define IDRIS2_VP_REFCOUNTER_MAX UINT32_MAX
+  _Atomic uint32_t refCounter;
   uint8_t tag;
   uint8_t reserved;
 } Value_header;
