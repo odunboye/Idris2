@@ -294,6 +294,44 @@ static Value **cc_roots = NULL;
 static size_t cc_roots_len = 0;
 static size_t cc_roots_cap = 0;
 
+/* Cycle-collector mutex.
+ *
+ * Guards cc_roots (the buffered-root list) and the BUFFERED/COLOUR header
+ * bits that possibleCycleRoot / idris2_cc_remove_if_buffered /
+ * idris2_collectCycles read and write.  Without this lock two threads
+ * concurrently decrementing refcounts on potential cycle roots race on
+ * cc_roots_push (realloc + length increment) and on the header bit flips,
+ * producing duplicated buffer entries, lost entries, or torn headers.
+ *
+ * Recursive because collectWhite() invokes user finalizers via
+ * idris2_apply_closure on GC_POINTER_TAG values, and those finalizers can
+ * re-enter idris2_removeReference -> possibleCycleRoot on the same thread
+ * while we still hold the lock.  pthread_once initializes the mutex lazily
+ * so we don't need a constructor hook. */
+#ifndef IDRIS2_NO_THREADS
+static pthread_mutex_t cc_mutex;
+static pthread_once_t cc_mutex_once = PTHREAD_ONCE_INIT;
+
+static void cc_mutex_init(void) {
+  pthread_mutexattr_t attr;
+  pthread_mutexattr_init(&attr);
+  pthread_mutexattr_settype(&attr, PTHREAD_MUTEX_RECURSIVE);
+  IDRIS2_REFC_VERIFY(pthread_mutex_init(&cc_mutex, &attr) == 0,
+                     "cc_mutex init failed");
+  pthread_mutexattr_destroy(&attr);
+}
+
+#define CC_LOCK()                                                              \
+  do {                                                                         \
+    pthread_once(&cc_mutex_once, cc_mutex_init);                               \
+    pthread_mutex_lock(&cc_mutex);                                             \
+  } while (0)
+#define CC_UNLOCK() pthread_mutex_unlock(&cc_mutex)
+#else
+#define CC_LOCK() ((void)0)
+#define CC_UNLOCK() ((void)0)
+#endif
+
 /* Nesting depth of idris2_removeReference.  The cycle collector must only be
  * invoked at depth 1 (the outermost call), never from within a recursive free
  * traversal.  Triggering it mid-recursion lets markGrey trial-decrement
@@ -339,6 +377,7 @@ static bool cc_can_be_root(Value *v) {
 static void possibleCycleRoot(Value *v) {
   if (!cc_can_be_root(v))
     return;
+  CC_LOCK();
   if (CC_GET_COLOUR(v) != CC_PURPLE) {
     CC_SET_COLOUR(v, CC_PURPLE);
     if (!CC_GET_BUFFERED(v)) {
@@ -346,6 +385,7 @@ static void possibleCycleRoot(Value *v) {
       cc_roots_push(v);
     }
   }
+  CC_UNLOCK();
 }
 
 // ---- Phase 1: MarkGrey -------------------------------------------------
@@ -651,8 +691,16 @@ static void collectWhite(Value *v) {
 // idris2_removeReference (e.g. the fast paths in idris2_trampoline /
 // idris2_tailcall_apply_closure).
 void idris2_cc_remove_if_buffered(Value *v) {
-  if (!v || idris2_vp_is_unboxed(v) || !CC_GET_BUFFERED(v))
+  if (!v || idris2_vp_is_unboxed(v))
     return;
+  CC_LOCK();
+  /* Re-check BUFFERED under the lock: another thread may have cleared it
+   * (e.g. idris2_collectCycles moved to collectWhite) between our unlocked
+   * fast-out above and here. */
+  if (!CC_GET_BUFFERED(v)) {
+    CC_UNLOCK();
+    return;
+  }
   for (size_t i = 0; i < cc_roots_len; i++) {
     if (cc_roots[i] == v) {
       cc_roots[i] = cc_roots[cc_roots_len - 1];
@@ -661,13 +709,17 @@ void idris2_cc_remove_if_buffered(Value *v) {
     }
   }
   CC_CLR_BUFFERED(v);
+  CC_UNLOCK();
 }
 
 // ---- Main entry point --------------------------------------------------
 
 void idris2_collectCycles(void) {
-  if (cc_roots_len == 0)
+  CC_LOCK();
+  if (cc_roots_len == 0) {
+    CC_UNLOCK();
     return;
+  }
 
   // Phase 1 (MarkRoots + MarkGrey):
   //   - PURPLE roots: begin trial deletion via markGrey.
@@ -711,6 +763,7 @@ void idris2_collectCycles(void) {
     collectWhite(v);
   }
   IDRIS2_FREE(old_roots);
+  CC_UNLOCK();
 }
 
 void idris2_removeReference(Value *elem) {
