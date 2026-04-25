@@ -317,6 +317,11 @@ static size_t cc_roots_cap = 0;
 static pthread_mutex_t cc_mutex;
 static pthread_once_t cc_mutex_once = PTHREAD_ONCE_INIT;
 
+/* Must be declared before CC_LOCK/CC_UNLOCK macros since the wrapper
+ * functions (idris2_cc_lock/cc_unlock) expand those macros and need
+ * this variable in scope. */
+static _Thread_local int idris2_cc_lock_depth = 0;
+
 static void cc_mutex_init(void) {
   pthread_mutexattr_t attr;
   pthread_mutexattr_init(&attr);
@@ -330,8 +335,13 @@ static void cc_mutex_init(void) {
   do {                                                                         \
     pthread_once(&cc_mutex_once, cc_mutex_init);                               \
     pthread_mutex_lock(&cc_mutex);                                             \
+    idris2_cc_lock_depth++;                                                    \
   } while (0)
-#define CC_UNLOCK() pthread_mutex_unlock(&cc_mutex)
+#define CC_UNLOCK()                                                            \
+  do {                                                                         \
+    idris2_cc_lock_depth--;                                                    \
+    pthread_mutex_unlock(&cc_mutex);                                           \
+  } while (0)
 #else
 #define CC_LOCK() ((void)0)
 #define CC_UNLOCK() ((void)0)
@@ -360,9 +370,15 @@ static _Thread_local int idris2_removeRef_depth = 0;
 /* Prevents re-entrant safepoint requests when a GC_POINTER finalizer runs
  * during collectWhite and triggers the threshold in removeReference. */
 static _Thread_local int idris2_in_collect = 0;
+/* idris2_cc_lock_depth is declared earlier (before CC_LOCK/CC_UNLOCK macros). */
+/* Election flag: exactly one thread may drive request_safepoint at a time.
+ * Without this, multiple threads simultaneously crossing CC_ROOTS_THRESHOLD
+ * all call request_safepoint and park each other in a cycle — deadlock. */
+static atomic_int cc_collect_in_progress = 0;
 #else
 static int idris2_removeRef_depth = 0;
 static int idris2_in_collect = 0;
+static int idris2_cc_lock_depth = 0;
 #endif
 
 static void cc_roots_push(Value *v) {
@@ -733,11 +749,26 @@ void idris2_cc_remove_if_buffered(Value *v) {
 void idris2_collectCycles(void) {
   if (idris2_in_collect)
     return;
+#ifndef IDRIS2_NO_THREADS
+  int expected = 0;
+  if (!atomic_compare_exchange_strong_explicit(&cc_collect_in_progress,
+                                               &expected, 1,
+                                               memory_order_acq_rel,
+                                               memory_order_relaxed)) {
+    /* Another thread won the election — park here so the elected collector
+     * can satisfy its request_safepoint wait, then return. */
+    idris2_safepoint_poll();
+    return;
+  }
+#endif
   idris2_request_safepoint();
   idris2_in_collect = 1;
   if (cc_roots_len == 0) {
     idris2_in_collect = 0;
     idris2_release_safepoint();
+#ifndef IDRIS2_NO_THREADS
+    atomic_store_explicit(&cc_collect_in_progress, 0, memory_order_release);
+#endif
     return;
   }
 
@@ -785,10 +816,17 @@ void idris2_collectCycles(void) {
   IDRIS2_FREE(old_roots);
   idris2_in_collect = 0;
   idris2_release_safepoint();
+#ifndef IDRIS2_NO_THREADS
+  atomic_store_explicit(&cc_collect_in_progress, 0, memory_order_release);
+#endif
 }
 
 void idris2_removeReference(Value *elem) {
   IDRIS2_INC_MEMSTAT(n_removeReference);
+#ifndef IDRIS2_NO_THREADS
+  if (idris2_removeRef_depth == 0 && !idris2_in_collect)
+    idris2_safepoint_poll();
+#endif
   if (!elem || idris2_vp_is_unboxed(elem))
     return;
   else if (atomic_load_explicit(&elem->header.refCounter,
@@ -803,7 +841,8 @@ void idris2_removeReference(Value *elem) {
      * Triggering it mid-recursion lets markGrey trial-decrement refcounts of
      * objects that the ongoing recursive free is still iterating over, leading
      * to double-frees and use-after-free errors. */
-    if (cc_roots_len >= CC_ROOTS_THRESHOLD && idris2_removeRef_depth == 0)
+    if (cc_roots_len >= CC_ROOTS_THRESHOLD && idris2_removeRef_depth == 0 &&
+        idris2_cc_lock_depth == 0)
       idris2_collectCycles();
     return;
   } else {
@@ -920,8 +959,11 @@ void idris2_removeReference(Value *elem) {
     IDRIS2_FREE(elem);
     idris2_removeRef_depth--;
     /* Now that we've fully unwound to the outermost call, run any deferred
-     * cycle collection that was held back to avoid mid-recursion corruption. */
-    if (idris2_removeRef_depth == 0 && cc_roots_len >= CC_ROOTS_THRESHOLD)
+     * cycle collection that was held back to avoid mid-recursion corruption.
+     * Also skip if cc_mutex is held: collectCycles would deadlock (see
+     * idris2_cc_lock_depth comment above). */
+    if (idris2_removeRef_depth == 0 && idris2_cc_lock_depth == 0 &&
+        cc_roots_len >= CC_ROOTS_THRESHOLD)
       idris2_collectCycles();
   }
 }

@@ -10,36 +10,42 @@
  *
  * State variables:
  *   - safepoint_requested: 0 = no safepoint pending; non-zero = collector
- *     has requested all mutators to park.  Read on every poll, so it
- *     lives in its own cache line in practice (negligible — only one
- *     writer, the collector).
+ *     has requested all mutators to park.
  *   - mutator_count:       number of registered mutator threads.
- *   - parked_count:        number of mutators currently parked (slow
- *     path).  The collector waits for parked_count == mutator_count - 1
- *     (subtracting the collector thread itself).
+ *   - poll_parked_count:   mutators parked via idris2_safepoint_park()
+ *     (the inline poll slow-path).  These threads are in a cond_wait loop
+ *     inside sp_lock, so they react to broadcasts immediately.
+ *   - blocking_parked_count: mutators parked via park_for_blocking(), i.e.
+ *     about to enter or currently inside a blocking syscall (pthread_join,
+ *     pthread_mutex_lock, etc.).  These threads are NOT in a cond_wait;
+ *     they unpark only when the syscall returns and unpark_after_blocking
+ *     is called.
+ *
+ * Why the split?  release_safepoint must drain poll_parked_count to 0
+ * before returning, otherwise a tight request/release cycle can leave a
+ * poll-parked worker permanently stuck in its cond_wait (it wakes, sees
+ * the new safepoint flag, re-parks, and parked_count is never decremented).
+ * But blocking-parked workers cannot respond to the drain broadcast because
+ * they are blocked in a syscall.  Counting them in the drain-wait would
+ * deadlock: collector waits for parked_count==0, blocked thread can't
+ * decrement it until its syscall returns, syscall can't return because the
+ * collector holds the safepoint and (indirectly) the resources.
+ * Solution: maintain separate counters; request_safepoint waits for
+ * poll_parked_count + blocking_parked_count >= mutator_count - 1;
+ * release_safepoint drain-waits for poll_parked_count == 0 only.
  *
  * Synchronization:
  *   - safepoint_requested is atomic; mutators read with memory_order_acquire,
- *     the collector writes with memory_order_release.  This pairs with the
- *     pthread_mutex acquire/release inside park/unpark.
- *   - mutator_count and parked_count are guarded by sp_lock.  They could
- *     be atomics, but every transition is paired with a condvar
- *     signal/wait, so the lock cost is already paid.
- *   - sp_cv is broadcast by both the collector (on release) and parked
- *     mutators (on park) so each side can observe the other's progress.
- *
- * Lazy init via pthread_once: mutator_count starts at 0 even though the
- * main thread is "implicitly registered".  We track main-thread
- * registration via a pthread_key_t whose getspecific defaults to NULL.
- * On first call to any safepoint function, the per-thread slot is
- * checked; if NULL, the thread auto-registers and the destructor
- * unregisters on thread exit.
+ *     the collector writes with memory_order_release.
+ *   - All counters are guarded by sp_lock (lock cost already paid for condvar).
+ *   - sp_cv is broadcast by both the collector and poll-parked mutators.
  */
 
 atomic_int idris2_safepoint_requested = 0;
 
 static int mutator_count = 0;
-static int parked_count = 0;
+static int poll_parked_count = 0;
+static int blocking_parked_count = 0;
 
 /* sp_lock and sp_cv use C11 static initializers so they are valid from
  * program start.  This avoids an init-race window observed in the first
@@ -113,73 +119,61 @@ void idris2_safepoint_park(void) {
   sp_ensure_registered();
   pthread_mutex_lock(&sp_lock);
   /* Re-check under the lock — the request may have been released
-   * between the poll's atomic_load and our lock acquire, in which case
-   * we must not park (we'd never wake). */
+   * between the poll's atomic_load and our lock acquire. */
   if (atomic_load_explicit(&idris2_safepoint_requested,
                            memory_order_acquire) != 0) {
-    parked_count++;
-    /* Wake the collector so it can evaluate parked_count >=
-     * mutator_count - 1. */
+    poll_parked_count++;
     pthread_cond_broadcast(&sp_cv);
     while (atomic_load_explicit(&idris2_safepoint_requested,
                                 memory_order_acquire) != 0) {
       pthread_cond_wait(&sp_cv, &sp_lock);
     }
-    parked_count--;
-    /* Wake the collector waiting in idris2_release_safepoint for
-     * parked_count to drain to 0.  Without this drain-wait, a tight
-     * request/release loop can starve a worker: it wakes from cycle N's
-     * release broadcast, but before it reacquires sp_lock the
-     * collector has started cycle N+1 (flag=1 again).  The worker then
-     * re-checks the flag, stays in the while loop, and never
-     * decrements parked_count.  Across many cycles whichever worker
-     * keeps losing this race never advances. */
-    if (parked_count == 0)
+    poll_parked_count--;
+    /* Drain-wake: release_safepoint waits for poll_parked_count==0. */
+    if (poll_parked_count == 0)
       pthread_cond_broadcast(&sp_cv);
   }
   pthread_mutex_unlock(&sp_lock);
 }
 
-/* Treat blocking primitives as parked: bump parked_count, set the
- * registered slot to a different sentinel so the destructor doesn't
- * double-count, then on resume decrement.  No condvar interaction
- * needed — the collector polls parked_count under sp_lock.
- *
- * Phase 2 ships the API; codegen + collector wiring in Phase 3. */
+/* Treat blocking primitives as parked: bump blocking_parked_count so the
+ * collector can account for this thread without expecting it to respond to
+ * broadcasts.  On resume, wait for any active safepoint to clear before
+ * decrementing — ensures the thread does not re-enter the heap mid-collection.
+ */
 void idris2_safepoint_park_for_blocking(void) {
   sp_ensure_registered();
   pthread_mutex_lock(&sp_lock);
-  parked_count++;
+  blocking_parked_count++;
   pthread_cond_broadcast(&sp_cv);
   pthread_mutex_unlock(&sp_lock);
 }
 
 void idris2_safepoint_unpark_after_blocking(void) {
   pthread_mutex_lock(&sp_lock);
-  /* If a safepoint is in progress, wait for it to clear before
-   * un-parking — otherwise we'd return from a "blocking" call into the
-   * middle of a stop-the-world window with raw Value*s in hand. */
+  /* Wait for any active safepoint to clear before returning to mutator code.
+   * Do NOT wait inside a cond_wait that increments poll_parked_count — we
+   * are already counted in blocking_parked_count, so adding ourselves to
+   * poll_parked_count would double-count and confuse the drain-wait. */
   while (atomic_load_explicit(&idris2_safepoint_requested,
                               memory_order_acquire) != 0) {
     pthread_cond_wait(&sp_cv, &sp_lock);
   }
-  if (parked_count > 0)
-    parked_count--;
+  if (blocking_parked_count > 0)
+    blocking_parked_count--;
   pthread_mutex_unlock(&sp_lock);
 }
 
 /* Collector entry point.  Sets the request flag and waits for every
- * other registered mutator to park.  The collector itself counts as a
- * mutator (it auto-registered when it called this function), so the
- * target is parked_count == mutator_count - 1. */
+ * other registered mutator to be parked (either via poll or blocking).
+ * The collector itself counts as a mutator so the target is
+ * poll_parked_count + blocking_parked_count >= mutator_count - 1. */
 void idris2_request_safepoint(void) {
   sp_ensure_registered();
   pthread_mutex_lock(&sp_lock);
   atomic_store_explicit(&idris2_safepoint_requested, 1, memory_order_release);
-  /* Wake any mutator currently in cond_wait inside park (e.g. for
-   * unpark_after_blocking) so it re-checks the flag. */
   pthread_cond_broadcast(&sp_cv);
-  while (parked_count < mutator_count - 1) {
+  while (poll_parked_count + blocking_parked_count < mutator_count - 1) {
     pthread_cond_wait(&sp_cv, &sp_lock);
   }
   pthread_mutex_unlock(&sp_lock);
@@ -189,14 +183,13 @@ void idris2_release_safepoint(void) {
   pthread_mutex_lock(&sp_lock);
   atomic_store_explicit(&idris2_safepoint_requested, 0, memory_order_release);
   pthread_cond_broadcast(&sp_cv);
-  /* Wait for every parked mutator to observe the cleared flag and
-   * decrement parked_count before returning.  Without this drain, a
-   * subsequent request_safepoint can re-set the flag while a worker is
-   * still in cond_wait between cycles, leaving its parked_count++
-   * unmatched and eventually starving it.  This is the dual of
-   * request_safepoint waiting for parked_count to reach mutator_count-1
-   * on the way in. */
-  while (parked_count > 0) {
+  /* Drain poll_parked_count only.  Blocking-parked threads are in syscalls
+   * and cannot respond to broadcasts; waiting for them here would deadlock.
+   * They will decrement blocking_parked_count when their syscall returns and
+   * they call unpark_after_blocking.  The drain-wait for poll_parked_count
+   * prevents starvation: without it a tight request/release loop can leave
+   * a poll-parked worker permanently stuck in its cond_wait. */
+  while (poll_parked_count > 0) {
     pthread_cond_wait(&sp_cv, &sp_lock);
   }
   pthread_mutex_unlock(&sp_lock);
@@ -211,7 +204,7 @@ int idris2_safepoint_test_get_mutator_count(void) {
 
 int idris2_safepoint_test_get_parked_count(void) {
   pthread_mutex_lock(&sp_lock);
-  int v = parked_count;
+  int v = poll_parked_count + blocking_parked_count;
   pthread_mutex_unlock(&sp_lock);
   return v;
 }

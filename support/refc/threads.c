@@ -70,7 +70,9 @@ Value *refc_fork(Value_Closure *fct) {
  */
 Value *refc_threadWait(Value *threadID) {
   Value_Thread *t = (Value_Thread *)threadID;
+  idris2_safepoint_park_for_blocking();
   int r = pthread_join(t->thread, NULL);
+  idris2_safepoint_unpark_after_blocking();
   IDRIS2_REFC_VERIFY(!r, "pthread_join failed: %s", strerror(r));
   return NULL;
 }
