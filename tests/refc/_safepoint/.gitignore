@@ -1,2 +1,3 @@
 test_safepoint
+test_safepoint_archive
 test_safepoint_tsan

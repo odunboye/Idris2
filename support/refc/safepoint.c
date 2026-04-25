@@ -41,18 +41,21 @@ atomic_int idris2_safepoint_requested = 0;
 static int mutator_count = 0;
 static int parked_count = 0;
 
-static pthread_mutex_t sp_lock;
-static pthread_cond_t sp_cv;
+/* sp_lock and sp_cv use C11 static initializers so they are valid from
+ * program start.  This avoids an init-race window observed in the first
+ * Phase 3 attempt (2026-04-25): with runtime pthread_mutex_init under
+ * pthread_once, the very first pthread_mutex_lock from refc-codegen-linked
+ * binaries faulted at the mutex's __sig offset, even though
+ * pthread_mutex_init had returned 0.  Only the pthread_key (which has no
+ * static-initializer form) still goes through pthread_once. */
+static pthread_mutex_t sp_lock = PTHREAD_MUTEX_INITIALIZER;
+static pthread_cond_t sp_cv = PTHREAD_COND_INITIALIZER;
 static pthread_key_t sp_registered_key;
 static pthread_once_t sp_once = PTHREAD_ONCE_INIT;
 
 static void sp_thread_unregister_destructor(void *v);
 
 static void sp_init(void) {
-  IDRIS2_REFC_VERIFY(pthread_mutex_init(&sp_lock, NULL) == 0,
-                     "safepoint sp_lock init failed");
-  IDRIS2_REFC_VERIFY(pthread_cond_init(&sp_cv, NULL) == 0,
-                     "safepoint sp_cv init failed");
   IDRIS2_REFC_VERIFY(
       pthread_key_create(&sp_registered_key, sp_thread_unregister_destructor) ==
           0,
