@@ -3,6 +3,7 @@
 #include "_datatypes.h"
 #include "refc_util.h"
 #include "runtime.h"
+#include "safepoint.h"
 
 #if 0
 struct {
@@ -356,8 +357,12 @@ void idris2_cc_unlock(void) { CC_UNLOCK(); }
  * threading is enabled; fall back to plain static otherwise. */
 #ifndef IDRIS2_NO_THREADS
 static _Thread_local int idris2_removeRef_depth = 0;
+/* Prevents re-entrant safepoint requests when a GC_POINTER finalizer runs
+ * during collectWhite and triggers the threshold in removeReference. */
+static _Thread_local int idris2_in_collect = 0;
 #else
 static int idris2_removeRef_depth = 0;
+static int idris2_in_collect = 0;
 #endif
 
 static void cc_roots_push(Value *v) {
@@ -726,9 +731,13 @@ void idris2_cc_remove_if_buffered(Value *v) {
 // ---- Main entry point --------------------------------------------------
 
 void idris2_collectCycles(void) {
-  CC_LOCK();
+  if (idris2_in_collect)
+    return;
+  idris2_request_safepoint();
+  idris2_in_collect = 1;
   if (cc_roots_len == 0) {
-    CC_UNLOCK();
+    idris2_in_collect = 0;
+    idris2_release_safepoint();
     return;
   }
 
@@ -774,7 +783,8 @@ void idris2_collectCycles(void) {
     collectWhite(v);
   }
   IDRIS2_FREE(old_roots);
-  CC_UNLOCK();
+  idris2_in_collect = 0;
+  idris2_release_safepoint();
 }
 
 void idris2_removeReference(Value *elem) {
