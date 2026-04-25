@@ -1,7 +1,9 @@
 #include "prim.h"
 #include "idris2_config.h"
+#include "memoryManagement.h"
 #include "refc_util.h"
 #include <errno.h>
+#include <stdatomic.h>
 #include <string.h>
 
 /* 'erased' and '_world' parameters must match the Idris calling convention
@@ -16,17 +18,56 @@ Value *idris2_Data_IORef_prim__newIORef(Value *IDRIS2_UNUSED erased,
                                         Value *IDRIS2_UNUSED _world) {
   Value_IORef *ioRef = IDRIS2_NEW_VALUE(Value_IORef);
   ioRef->header.tag = IOREF_TAG;
-  ioRef->v = idris2_newReference(input_value);
+  /* The new IORef is not yet visible to any other thread; a relaxed
+   * atomic_init is sufficient.  newReference is called for its
+   * refcount-bump side effect on input_value. */
+  atomic_init(&ioRef->v, idris2_newReference(input_value));
   return (Value *)ioRef;
 }
 
+/* Read an IORef cell.
+ *
+ * The previous macro `idris2_newReference(((Value_IORef *)ioref)->v)` did
+ * a non-atomic load-then-increment: a concurrent writeIORef could swap
+ * ->v and call removeReference on the old pointer between the load and
+ * the increment, freeing the value out from under the reader.
+ *
+ * Phase 1 fix: atomic_load gives a torn-write-free pointer, and the
+ * brief cc_lock around load+incref serializes us against concurrent
+ * writeIORef's atomic_exchange + removeReference (the writer's
+ * removeReference path inspects refcounts under cc_lock via
+ * possibleCycleRoot / cycle collection).  The lock window is just two
+ * pointer ops; no allocation, no recursion. */
+Value *idris2_Data_IORef_prim__readIORef(Value *IDRIS2_UNUSED erased,
+                                         Value *_ioref,
+                                         Value *IDRIS2_UNUSED _world) {
+  Value_IORef *ioref = (Value_IORef *)_ioref;
+  idris2_cc_lock();
+  Value *cur = atomic_load_explicit(&ioref->v, memory_order_acquire);
+  Value *result = idris2_newReference(cur);
+  idris2_cc_unlock();
+  return result;
+}
+
+/* Swap an IORef cell.
+ *
+ * The previous code did `old = ioref->v; ioref->v = new; removeReference(old)`
+ * which is a non-atomic RMW: two concurrent writers could both observe the
+ * same `old`, both store their `new` (one lost), and both call
+ * removeReference(old) — producing a double-free.
+ *
+ * Phase 1 fix: atomic_exchange swaps ->v and returns the previous value
+ * atomically, so the writer-vs-writer race is eliminated structurally.
+ * newReference and removeReference both serialize through cc_mutex on
+ * their hot paths, which closes the reader-vs-writer-vs-collector
+ * coordination. */
 Value *idris2_Data_IORef_prim__writeIORef(Value *IDRIS2_UNUSED erased,
                                           Value *_ioref, Value *new_value,
                                           Value *IDRIS2_UNUSED _world) {
   Value_IORef *ioref = (Value_IORef *)_ioref;
   idris2_newReference(new_value);
-  Value *old = ioref->v;
-  ioref->v = new_value;
+  Value *old =
+      atomic_exchange_explicit(&ioref->v, new_value, memory_order_acq_rel);
   idris2_removeReference(old);
   return NULL;
 }
@@ -127,6 +168,10 @@ Value *idris2_Data_IOArray_Prims_prim__newArray(Value *IDRIS2_UNUSED erased,
   int length = idris2_vp_to_Int64(_length);
   Value_Array *a = idris2_makeArray(length);
 
+  /* Slots have already been memset to 0 by idris2_makeArray.  Plain
+   * assignment to an _Atomic-qualified lvalue is a seq_cst atomic store
+   * per C11; the array is not yet visible to other threads, so a relaxed
+   * store would also be correct, but seq_cst is essentially free here. */
   for (int i = 0; i < length; i++) {
     a->arr[i] = idris2_newReference(v);
   }
@@ -134,13 +179,44 @@ Value *idris2_Data_IOArray_Prims_prim__newArray(Value *IDRIS2_UNUSED erased,
   return (Value *)a;
 }
 
+/* Read an array cell.
+ *
+ * Same race as readIORef: the previous macro
+ *   idris2_newReference(((Value_Array *)array)->arr[i])
+ * was a non-atomic load-then-increment; concurrent arraySet could free
+ * the slot's old value between the load and the increment.  atomic_load
+ * gives a torn-write-free pointer, and the brief cc_lock around
+ * load+incref serializes against a concurrent arraySet's atomic_exchange
+ * + removeReference. */
+Value *idris2_Data_IOArray_Prims_prim__arrayGet(Value *IDRIS2_UNUSED erased,
+                                                Value *_array, Value *index,
+                                                Value *IDRIS2_UNUSED _word) {
+  Value_Array *a = (Value_Array *)_array;
+  int i = idris2_vp_to_Int64(index);
+  idris2_cc_lock();
+  Value *cur = atomic_load_explicit(&a->arr[i], memory_order_acquire);
+  Value *result = idris2_newReference(cur);
+  idris2_cc_unlock();
+  return result;
+}
+
+/* Write an array cell.
+ *
+ * The previous code did `removeReference(old); arr[i] = newReference(v);`
+ * which is a non-atomic RMW: two concurrent writers could both observe
+ * the same old pointer, both call removeReference(old) — double-free.
+ * atomic_exchange swaps the slot and returns the previous value
+ * atomically, eliminating writer-vs-writer torn writes. */
 Value *idris2_Data_IOArray_Prims_prim__arraySet(Value *IDRIS2_UNUSED erased,
                                                 Value *_array, Value *index,
                                                 Value *v,
                                                 Value *IDRIS2_UNUSED _word) {
   Value_Array *a = (Value_Array *)_array;
-  idris2_removeReference(a->arr[idris2_vp_to_Int64(index)]);
-  a->arr[idris2_vp_to_Int64(index)] = idris2_newReference(v);
+  int i = idris2_vp_to_Int64(index);
+  Value *new_v = idris2_newReference(v);
+  Value *old =
+      atomic_exchange_explicit(&a->arr[i], new_v, memory_order_acq_rel);
+  idris2_removeReference(old);
   return NULL;
 }
 

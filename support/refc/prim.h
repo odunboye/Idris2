@@ -3,11 +3,18 @@
 #include "cBackend.h"
 
 // IORef
+//
+// readIORef / arrayGet were previously expanded inline as macros that did
+// `idris2_newReference(((Value_IORef *)ioref)->v)` — a non-atomic
+// load-then-increment.  A concurrent writeIORef could replace `->v` and
+// call removeReference on the old pointer between the load and the
+// increment, freeing the value out from under the reader.  Both are now
+// real functions in prim.c that do an atomic_load on the (now _Atomic)
+// slot under idris2_cc_lock(), so the load and refcount bump happen
+// atomically with respect to writers and the cycle collector.
 
 Value *idris2_Data_IORef_prim__newIORef(Value *, Value *, Value *);
-#define idris2_Data_IORef_prim__readIORef(erased, ioref, world)                \
-  (idris2_newReference(((Value_IORef *)ioref)->v))
-
+Value *idris2_Data_IORef_prim__readIORef(Value *, Value *, Value *);
 Value *idris2_Data_IORef_prim__writeIORef(Value *, Value *, Value *, Value *);
 
 // Sys
@@ -29,8 +36,8 @@ int idris2_integer_eq_literal(Value *v, const char *lit);
 
 Value *idris2_Data_IOArray_Prims_prim__newArray(Value *, Value *, Value *,
                                                 Value *);
-#define idris2_Data_IOArray_Prims_prim__arrayGet(rased, array, i, word)        \
-  (idris2_newReference(((Value_Array *)(array))->arr[idris2_vp_to_Int64(i)]))
+Value *idris2_Data_IOArray_Prims_prim__arrayGet(Value *, Value *, Value *,
+                                                Value *);
 Value *idris2_Data_IOArray_Prims_prim__arraySet(Value *, Value *, Value *,
                                                 Value *, Value *);
 

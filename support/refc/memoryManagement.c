@@ -217,8 +217,12 @@ Value_Array *idris2_makeArray(int length) {
   Value_Array *a = IDRIS2_NEW_VALUE(Value_Array);
   a->header.tag = ARRAY_TAG;
   a->capacity = length;
-  a->arr = (Value **)IDRIS2_MALLOC(sizeof(Value *) * length);
-  memset(a->arr, 0, sizeof(Value *) * length);
+  /* Slots are _Atomic(Value *).  On all platforms the RefC backend supports,
+   * sizeof(_Atomic(Value*)) == sizeof(Value*) and the type is lock-free; we
+   * assert the latter at startup elsewhere.  memset to 0 is a valid initial
+   * value for atomic pointers (zero-initialization is well-defined). */
+  a->arr = (_Atomic(Value *) *)IDRIS2_MALLOC(sizeof(_Atomic(Value *)) * length);
+  memset(a->arr, 0, sizeof(_Atomic(Value *)) * length);
   return a;
 }
 
@@ -331,6 +335,13 @@ static void cc_mutex_init(void) {
 #define CC_LOCK() ((void)0)
 #define CC_UNLOCK() ((void)0)
 #endif
+
+/* Exported wrappers for cross-translation-unit use (prim.c uses these to
+ * serialize the brief load-then-incref window in prim__readIORef /
+ * prim__arrayGet against the cycle collector).  Thin wrappers over
+ * CC_LOCK / CC_UNLOCK. */
+void idris2_cc_lock(void) { CC_LOCK(); }
+void idris2_cc_unlock(void) { CC_UNLOCK(); }
 
 /* Nesting depth of idris2_removeReference.  The cycle collector must only be
  * invoked at depth 1 (the outermost call), never from within a recursive free

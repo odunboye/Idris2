@@ -203,7 +203,11 @@ typedef struct {
 
 typedef struct {
   Value_header header;
-  Value *v;
+  /* Atomic so that prim__readIORef's atomic_load and prim__writeIORef's
+   * atomic_exchange are race-free against each other and against concurrent
+   * collector traversal under cc_lock.  Sized and aligned identically to
+   * Value* on the platforms RefC supports (lock-free atomic pointer). */
+  _Atomic(Value *) v;
 } Value_IORef;
 
 typedef struct {
@@ -220,7 +224,11 @@ typedef struct {
 typedef struct {
   Value_header header;
   int capacity;
-  Value **arr;
+  /* Each slot is _Atomic so prim__arrayGet's atomic_load and prim__arraySet's
+   * atomic_exchange race-free with each other and with concurrent collector
+   * traversal under cc_lock.  arr itself is malloc'd as an array of
+   * _Atomic(Value*); the type forces all access through atomic operations. */
+  _Atomic(Value *) *arr;
 } Value_Array;
 
 typedef struct {
