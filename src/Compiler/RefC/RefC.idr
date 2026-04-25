@@ -597,10 +597,11 @@ mutual
         -- compiler.  Now we log a warning and emit a runtime crash stub instead,
         -- consistent with how MkAForeign with no C/RefC binding is handled.
         let unknownPrim : Core String = do
-                log "compiler.refc" 1 $
-                    "[refc] Unknown external primitive: " ++ cName p ++
+                coreLift $ putStrLn $
+                    "[refc] Warning: Unknown external primitive: " ++ cName p ++
                     ". A runtime crash stub will be emitted."
-                pure $ "idris2_crash(idris2_mkString((char*)\{cStringQuoted (\"[refc] Unknown primitive called at runtime: \" ++ show p)}))"
+                let msg = cStringQuoted ("[refc] Unknown primitive called at runtime: " ++ show p)
+                pure $ "idris2_crash(idris2_mkString((char*)" ++ msg ++ "))"
         case p of
             NS _ (UN (Basic pn)) =>
                 if elem pn prims
@@ -1272,6 +1273,7 @@ createCFunctions n (MkAFun args anf) = do
     emit EmptyFC fn
     emit EmptyFC "{"
     increaseIndentation
+    emit EmptyFC "idris2_safepoint_poll();"
     when (nargs > MaxExtractFunArgs) $ do
       _ <- foldlC (\i, j => do
          emit EmptyFC "Value *var_\{show j} = var_arglist[\{show i}];"
@@ -1334,6 +1336,7 @@ createCFunctions n (MkAForeign ccs fargs ret) = do
           emitFDef n typeVarNameArgList
           emit EmptyFC "{"
           increaseIndentation
+          emit EmptyFC "idris2_safepoint_poll();"
           emit EmptyFC $ " // ffi call to " ++ cName fctName
           let removeVarsArgList = removeVars ((\(_, varName, _) => varName) <$> typeVarNameArgList)
           case ret of
@@ -1378,6 +1381,7 @@ createCFunctions n (MkAForeign ccs fargs ret) = do
           emitFDef n typeVarNameArgList
           emit EmptyFC "{"
           increaseIndentation
+          emit EmptyFC "idris2_safepoint_poll();"
           emit EmptyFC $ cName n ++ "_refc_unimplemented(" ++
                          showSep ", " (map (\(_, vn, vt) => extractValue CLangC vt vn)
                                            (discardLastArgument typeVarNameArgList)) ++ ");"
