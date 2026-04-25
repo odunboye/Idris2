@@ -755,9 +755,10 @@ void idris2_collectCycles(void) {
                                                &expected, 1,
                                                memory_order_acq_rel,
                                                memory_order_relaxed)) {
-    /* Another thread won the election — park here so the elected collector
-     * can satisfy its request_safepoint wait, then return. */
-    idris2_safepoint_poll();
+    /* Another thread won the election.  Return without polling — the caller
+     * is inside removeReference and may hold uncounted raw Value* pointers
+     * on the C stack.  The elected collector will wait for all mutators to
+     * reach their next function-entry safepoint poll (Phase 4 codegen). */
     return;
   }
 #endif
@@ -823,10 +824,11 @@ void idris2_collectCycles(void) {
 
 void idris2_removeReference(Value *elem) {
   IDRIS2_INC_MEMSTAT(n_removeReference);
-#ifndef IDRIS2_NO_THREADS
-  if (idris2_removeRef_depth == 0 && !idris2_in_collect)
-    idris2_safepoint_poll();
-#endif
+  /* Safepoint poll removed: removeReference can be called with uncounted raw
+   * Value* pointers live on the C stack.  Polling here would allow the cycle
+   * collector to trial-delete those objects → use-after-free.  Instead, polls
+   * are emitted at function entry in generated code (Phase 4) where the only
+   * live heap references are fully refcounted arguments and locals. */
   if (!elem || idris2_vp_is_unboxed(elem))
     return;
   else if (atomic_load_explicit(&elem->header.refCounter,
@@ -834,18 +836,47 @@ void idris2_removeReference(Value *elem) {
            IDRIS2_VP_REFCOUNTER_MAX) {
     IDRIS2_INC_MEMSTAT(n_tried_to_kill_immortals);
     return;
-  } else if (atomic_fetch_sub_explicit(&elem->header.refCounter, 1,
-                                       memory_order_acq_rel) != 1) {
-    possibleCycleRoot(elem);
-    /* Only trigger the cycle collector at the outermost removeReference call.
-     * Triggering it mid-recursion lets markGrey trial-decrement refcounts of
-     * objects that the ongoing recursive free is still iterating over, leading
-     * to double-frees and use-after-free errors. */
-    if (cc_roots_len >= CC_ROOTS_THRESHOLD && idris2_removeRef_depth == 0 &&
-        idris2_cc_lock_depth == 0)
-      idris2_collectCycles();
-    return;
   } else {
+    /* Race-free decrement: acquire cc_lock *before* the atomic decrement so
+     * that the possibleCycleRoot path and the free path are mutually
+     * exclusive.
+     *
+     * Without this guard, T0 (fetch_sub: 2→1, old=2 → possibleCycleRoot) and
+     * T1 (fetch_sub: 1→0, old=1 → free) race: T0 reads elem->header.tag
+     * inside cc_can_be_root while T1 simultaneously calls IDRIS2_FREE —
+     * a heap-use-after-free.  Serialising both decisions through cc_lock
+     * eliminates the race: whichever thread acquires cc_lock first performs
+     * its fetch_sub and acts; the other thread then sees the updated rc.
+     *
+     * Performance note: cc_lock is a recursive per-thread mutex, so
+     * re-entrant calls from recursive removeReference (child frees) just
+     * increment cc_lock_depth without blocking. */
+    CC_LOCK();
+    uint32_t _old_rc = atomic_fetch_sub_explicit(&elem->header.refCounter, 1,
+                                                 memory_order_acq_rel);
+    if (_old_rc != 1) {
+      /* rc dropped from ≥2 to ≥1: object is still alive.
+       * possibleCycleRoot's internal CC_LOCK is a recursive no-op. */
+      possibleCycleRoot(elem);
+      CC_UNLOCK();
+      /* Only trigger the cycle collector at the outermost removeReference
+       * call. Triggering it mid-recursion lets markGrey trial-decrement
+       * refcounts of objects that the ongoing recursive free is still
+       * iterating over, leading to double-frees and use-after-free errors. */
+      if (cc_roots_len >= CC_ROOTS_THRESHOLD && idris2_removeRef_depth == 0 &&
+          idris2_cc_lock_depth == 0)
+        idris2_collectCycles();
+      return;
+    }
+    /* rc dropped to 0: we own the free.  Remove elem from cc_roots while
+     * cc_lock is still held so the cycle collector cannot visit elem after
+     * we release the lock.  The internal CC_LOCK inside
+     * idris2_cc_remove_if_buffered is a recursive no-op. */
+    idris2_cc_remove_if_buffered(elem);
+    CC_UNLOCK();
+
+    /* Free children outside cc_lock.  Each child's removeReference will
+     * acquire cc_lock for its own decision, which is safe and correct. */
     idris2_removeRef_depth++;
     IDRIS2_INC_MEMSTAT(n_freed);
     switch (elem->header.tag) {
@@ -885,7 +916,8 @@ void idris2_removeReference(Value *elem) {
       break;
     }
     case IOREF_TAG:
-      idris2_removeReference(((Value_IORef *)elem)->v);
+      idris2_removeReference(
+          atomic_load_explicit(&((Value_IORef *)elem)->v, memory_order_relaxed));
       break;
 
     case BUFFER_TAG: {
@@ -897,7 +929,8 @@ void idris2_removeReference(Value *elem) {
     case ARRAY_TAG: {
       Value_Array *a = (Value_Array *)elem;
       for (int i = 0; i < a->capacity; i++) {
-        idris2_removeReference(a->arr[i]);
+        idris2_removeReference(
+            atomic_load_explicit(&a->arr[i], memory_order_relaxed));
       }
       IDRIS2_FREE(a->arr);
       break;
@@ -953,9 +986,6 @@ void idris2_removeReference(Value *elem) {
     default:
       break;
     }
-    // If this object is in cc_roots (buffered), remove it first so the
-    // cycle collector doesn't see a dangling pointer.
-    idris2_cc_remove_if_buffered(elem);
     IDRIS2_FREE(elem);
     idris2_removeRef_depth--;
     /* Now that we've fully unwound to the outermost call, run any deferred

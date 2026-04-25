@@ -18,10 +18,10 @@ Value *idris2_Data_IORef_prim__newIORef(Value *IDRIS2_UNUSED erased,
                                         Value *IDRIS2_UNUSED _world) {
   Value_IORef *ioRef = IDRIS2_NEW_VALUE(Value_IORef);
   ioRef->header.tag = IOREF_TAG;
-  /* The new IORef is not yet visible to any other thread; a relaxed
-   * atomic_init is sufficient.  newReference is called for its
-   * refcount-bump side effect on input_value. */
-  atomic_init(&ioRef->v, idris2_newReference(input_value));
+  /* Caller transfers ownership of input_value to us (callee-consumes
+   * convention).  Store the transferred reference directly — no extra
+   * newReference needed. */
+  atomic_init(&ioRef->v, input_value);
   return (Value *)ioRef;
 }
 
@@ -56,16 +56,18 @@ Value *idris2_Data_IORef_prim__readIORef(Value *IDRIS2_UNUSED erased,
  * same `old`, both store their `new` (one lost), and both call
  * removeReference(old) — producing a double-free.
  *
- * Phase 1 fix: atomic_exchange swaps ->v and returns the previous value
- * atomically, so the writer-vs-writer race is eliminated structurally.
- * newReference and removeReference both serialize through cc_mutex on
- * their hot paths, which closes the reader-vs-writer-vs-collector
- * coordination. */
+ * atomic_exchange swaps ->v and returns the previous value atomically,
+ * so the writer-vs-writer race is eliminated structurally.
+ *
+ * Ownership: new_value is caller-transferred (callee-consumes convention).
+ * We store it directly as the new IORef slot value — no extra newReference.
+ * The displaced old value is released via removeReference. */
 Value *idris2_Data_IORef_prim__writeIORef(Value *IDRIS2_UNUSED erased,
                                           Value *_ioref, Value *new_value,
                                           Value *IDRIS2_UNUSED _world) {
   Value_IORef *ioref = (Value_IORef *)_ioref;
-  idris2_newReference(new_value);
+  /* Caller transfers ownership of new_value.  Store the transferred
+   * reference directly — no extra newReference needed. */
   Value *old =
       atomic_exchange_explicit(&ioref->v, new_value, memory_order_acq_rel);
   idris2_removeReference(old);
@@ -206,16 +208,20 @@ Value *idris2_Data_IOArray_Prims_prim__arrayGet(Value *IDRIS2_UNUSED erased,
  * which is a non-atomic RMW: two concurrent writers could both observe
  * the same old pointer, both call removeReference(old) — double-free.
  * atomic_exchange swaps the slot and returns the previous value
- * atomically, eliminating writer-vs-writer torn writes. */
+ * atomically, eliminating writer-vs-writer torn writes.
+ *
+ * Ownership: v is caller-transferred (callee-consumes convention).
+ * We store it directly — no extra newReference. */
 Value *idris2_Data_IOArray_Prims_prim__arraySet(Value *IDRIS2_UNUSED erased,
                                                 Value *_array, Value *index,
                                                 Value *v,
                                                 Value *IDRIS2_UNUSED _word) {
   Value_Array *a = (Value_Array *)_array;
   int i = idris2_vp_to_Int64(index);
-  Value *new_v = idris2_newReference(v);
+  /* Caller transfers ownership of v.  Store the transferred reference
+   * directly — no extra newReference needed. */
   Value *old =
-      atomic_exchange_explicit(&a->arr[i], new_v, memory_order_acq_rel);
+      atomic_exchange_explicit(&a->arr[i], v, memory_order_acq_rel);
   idris2_removeReference(old);
   return NULL;
 }
