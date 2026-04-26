@@ -423,6 +423,9 @@ static bool cc_can_be_root(Value *v) {
 static void possibleCycleRoot(Value *v) {
   if (!cc_can_be_root(v))
     return;
+  if (atomic_load_explicit(&v->header.refCounter, memory_order_relaxed) ==
+      IDRIS2_VP_REFCOUNTER_MAX)
+    return;
   CC_LOCK();
   if (CC_GET_COLOUR(v) != CC_PURPLE) {
     CC_SET_COLOUR(v, CC_PURPLE);
@@ -441,7 +444,8 @@ static void possibleCycleRoot(Value *v) {
 static void markGrey(Value *v) {
   if (!v || idris2_vp_is_unboxed(v))
     return;
-  if (v->header.refCounter == IDRIS2_VP_REFCOUNTER_MAX)
+  if (atomic_load_explicit(&v->header.refCounter, memory_order_relaxed) ==
+      IDRIS2_VP_REFCOUNTER_MAX)
     return;
   if (CC_GET_COLOUR(v) == CC_GREY)
     return;
@@ -470,7 +474,7 @@ static void markGrey(Value *v) {
     break;
   }
   case IOREF_TAG: {
-    Value *c = ((Value_IORef *)v)->v;
+    Value *c = atomic_load_explicit(&((Value_IORef *)v)->v, memory_order_relaxed);
     if (c && !idris2_vp_is_unboxed(c)) {
       CC_CHILD_DEC(c);
       markGrey(c);
@@ -480,7 +484,7 @@ static void markGrey(Value *v) {
   case ARRAY_TAG: {
     Value_Array *a = (Value_Array *)v;
     for (int i = 0; i < a->capacity; i++) {
-      Value *c = a->arr[i];
+      Value *c = atomic_load_explicit(&a->arr[i], memory_order_relaxed);
       if (!c || idris2_vp_is_unboxed(c))
         continue;
       CC_CHILD_DEC(c);
@@ -511,7 +515,8 @@ static void markGrey(Value *v) {
 static void scanBlack(Value *v) {
   if (!v || idris2_vp_is_unboxed(v))
     return;
-  if (v->header.refCounter == IDRIS2_VP_REFCOUNTER_MAX)
+  if (atomic_load_explicit(&v->header.refCounter, memory_order_relaxed) ==
+      IDRIS2_VP_REFCOUNTER_MAX)
     return;
   CC_SET_COLOUR(v, CC_BLACK);
   switch (v->header.tag) {
@@ -540,7 +545,7 @@ static void scanBlack(Value *v) {
     break;
   }
   case IOREF_TAG: {
-    Value *c = ((Value_IORef *)v)->v;
+    Value *c = atomic_load_explicit(&((Value_IORef *)v)->v, memory_order_relaxed);
     if (c && !idris2_vp_is_unboxed(c)) {
       CC_CHILD_INC(c);
       if (CC_GET_COLOUR(c) != CC_BLACK)
@@ -551,7 +556,7 @@ static void scanBlack(Value *v) {
   case ARRAY_TAG: {
     Value_Array *a = (Value_Array *)v;
     for (int i = 0; i < a->capacity; i++) {
-      Value *c = a->arr[i];
+      Value *c = atomic_load_explicit(&a->arr[i], memory_order_relaxed);
       if (!c || idris2_vp_is_unboxed(c))
         continue;
       CC_CHILD_INC(c);
@@ -605,12 +610,12 @@ static void scan(Value *v) {
       break;
     }
     case IOREF_TAG:
-      scan(((Value_IORef *)v)->v);
+      scan(atomic_load_explicit(&((Value_IORef *)v)->v, memory_order_relaxed));
       break;
     case ARRAY_TAG: {
       Value_Array *a = (Value_Array *)v;
       for (int i = 0; i < a->capacity; i++)
-        scan(a->arr[i]);
+        scan(atomic_load_explicit(&a->arr[i], memory_order_relaxed));
       break;
     }
     case GC_POINTER_TAG: {
@@ -710,12 +715,12 @@ static void collectWhite(Value *v) {
     break;
   }
   case IOREF_TAG:
-    collectWhite(((Value_IORef *)v)->v);
+    collectWhite(atomic_load_explicit(&((Value_IORef *)v)->v, memory_order_relaxed));
     break;
   case ARRAY_TAG: {
     Value_Array *a = (Value_Array *)v;
     for (int i = 0; i < a->capacity; i++)
-      collectWhite(a->arr[i]);
+      collectWhite(atomic_load_explicit(&a->arr[i], memory_order_relaxed));
     break;
   }
   case GC_POINTER_TAG: {
