@@ -13,6 +13,9 @@ typedef struct registry_entry {
   struct registry_entry *next;
 } registry_entry_t;
 
+/* No lock needed: the codegen emits all idris2_register_struct calls inside
+ * __attribute__((constructor)) functions, which run before main() and therefore
+ * before any thread is spawned.  The registry is read-only after that point. */
 static registry_entry_t *idris2_struct_registry = NULL;
 
 void idris2_register_struct(idris2_struct_t *desc) {
