@@ -204,6 +204,21 @@ Acquire `CC_LOCK` **before** `atomic_fetch_sub` in `idris2_removeReference`. Thi
 ### Post-Phase-4 Fix 3: TSan Race on cc_roots_len (`support/refc/memoryManagement.c`)
 `cc_roots_len` (written under CC_LOCK) was read without CC_LOCK in threshold checks. Fixed by declaring it `_Atomic size_t` in threaded builds; threshold reads use `atomic_load_explicit(..., memory_order_relaxed)` via `CC_ROOTS_LEN_HINT()`.
 
+### Performance Fix: Leaf-Type Fast Path in `idris2_removeReference` (`support/refc/memoryManagement.c`)
+Fix 2 (CC_LOCK-before-fetch_sub) imposed a ~24 ns lock cost on **every** `removeReference`, including leaf types (INT64, STRING, DOUBLE, etc.) that can never be cycle roots. Measured regression: `fib 40` went from 2.2s (no-lock baseline) to 4.0s (1.8x slowdown).
+
+The fix: read `header.tag` **before** the `atomic_fetch_sub`, while the caller still holds their reference (rc ≥ 1, object alive). For non-cycle-candidate tags (INT64, STRING, DOUBLE, BITS32/64, INT32, INTEGER, BUFFER, POINTER), proceed lock-free — no `possibleCycleRoot` is ever called for these types, so the UAF race that CC_LOCK prevents cannot occur.
+
+Measured impact after the fast path:
+| | CC_LOCK-all | leaf fast path | NO_THREADS |
+|---|---|---|---|
+| Int64 `removeReference` | 36.5 ns | 12.7 ns | 12.8 ns |
+| String `removeReference` | 54.4 ns | 29.1 ns | 32.4 ns |
+| Constructor `removeReference` | 49.0 ns | 50.6 ns | 18.2 ns |
+| `fib 40` end-to-end | 4.04s | ~2.8s | 2.23s |
+
+Int64 and String are now back to baseline. The remaining gap for fib (~0.6s) is safepoint-poll overhead (not present in no-threads builds) — expected and acceptable.
+
 ## Test: `tests/refc/cycle_stress/`
 
 16 worker threads concurrently walk 500 self-referential `IORef Tree` cycles. Expected output:

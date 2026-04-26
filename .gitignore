@@ -54,3 +54,9 @@ idris2docs_venv
 
 # macOS
 .DS_Store
+
+# Benchmark build artifacts
+support/refc/bench_removeref_threads
+support/refc/bench_removeref_nothreads
+support/refc/_bench_nt/
+bench/build/

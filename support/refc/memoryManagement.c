@@ -851,9 +851,78 @@ void idris2_removeReference(Value *elem) {
     IDRIS2_INC_MEMSTAT(n_tried_to_kill_immortals);
     return;
   } else {
-    /* Race-free decrement: acquire cc_lock *before* the atomic decrement so
-     * that the possibleCycleRoot path and the free path are mutually
-     * exclusive.
+#ifndef IDRIS2_NO_THREADS
+    /* Fast path for non-cyclable leaf types: no CC_LOCK required.
+     *
+     * The slow path's CC_LOCK-before-fetch_sub prevents this race:
+     *   T0: fetch_sub (2→1) → calls possibleCycleRoot → reads elem->header.tag
+     *   T1: fetch_sub (1→0) → calls IDRIS2_FREE(elem)                → UAF
+     *
+     * Leaf types are never in cc_can_be_root (CLOSURE/CONSTRUCTOR/IOREF/ARRAY/
+     * GC_POINTER), so possibleCycleRoot is always a no-op for them.  Reading
+     * the tag BEFORE our fetch_sub is safe: we still hold our reference so
+     * rc≥1 and the object is alive.  After the lock-free fetch_sub:
+     *   old_rc > 1: object stays alive; no possibleCycleRoot call needed.
+     *   old_rc == 1: we own the free; no other thread races on a leaf type
+     *                because nobody calls possibleCycleRoot for leaf types.
+     * Leaf types carry no Value* children, so no recursive removeReference and
+     * no need to guard collectCycles. */
+    {
+      uint8_t tag = elem->header.tag; /* safe: we hold a ref, rc≥1 */
+      uint32_t leaf_rc;
+      switch (tag) {
+      case BITS32_TAG:
+      case BITS64_TAG:
+      case INT32_TAG:
+      case INT64_TAG:
+      case DOUBLE_TAG:
+      case POINTER_TAG:
+        leaf_rc = atomic_fetch_sub_explicit(&elem->header.refCounter, 1,
+                                            memory_order_acq_rel);
+        if (leaf_rc == 1) {
+          IDRIS2_INC_MEMSTAT(n_freed);
+          IDRIS2_FREE(elem);
+        }
+        return;
+      case INTEGER_TAG:
+        leaf_rc = atomic_fetch_sub_explicit(&elem->header.refCounter, 1,
+                                            memory_order_acq_rel);
+        if (leaf_rc == 1) {
+          IDRIS2_INC_MEMSTAT(n_freed);
+#ifndef IDRIS2_NO_GMP
+          if (!IDRIS2_INT_IS_SMALL((Value_Integer *)elem))
+            mpz_clear(IDRIS2_INT_MPZ((Value_Integer *)elem));
+#endif
+          IDRIS2_FREE(elem);
+        }
+        return;
+      case STRING_TAG:
+        leaf_rc = atomic_fetch_sub_explicit(&elem->header.refCounter, 1,
+                                            memory_order_acq_rel);
+        if (leaf_rc == 1) {
+          IDRIS2_INC_MEMSTAT(n_freed);
+          IDRIS2_FREE(((Value_String *)elem)->str);
+          IDRIS2_FREE(elem);
+        }
+        return;
+      case BUFFER_TAG:
+        leaf_rc = atomic_fetch_sub_explicit(&elem->header.refCounter, 1,
+                                            memory_order_acq_rel);
+        if (leaf_rc == 1) {
+          IDRIS2_INC_MEMSTAT(n_freed);
+          IDRIS2_FREE(((Value_Buffer *)elem)->buffer);
+          IDRIS2_FREE(elem);
+        }
+        return;
+      default:
+        break; /* cycle-candidate type → fall through to slow path */
+      }
+    }
+#endif /* !IDRIS2_NO_THREADS */
+
+    /* Slow path: cycle-candidate type or IDRIS2_NO_THREADS build.
+     * Acquire cc_lock *before* the atomic decrement so that the
+     * possibleCycleRoot path and the free path are mutually exclusive.
      *
      * Without this guard, T0 (fetch_sub: 2→1, old=2 → possibleCycleRoot) and
      * T1 (fetch_sub: 1→0, old=1 → free) race: T0 reads elem->header.tag
