@@ -692,7 +692,8 @@ static void collectWhite(Value *v) {
     Value_GCPointer *gcp = (Value_GCPointer *)v;
     Value *c1 =
         idris2_apply_closure((Value *)gcp->onCollectFct, (Value *)gcp->p);
-    idris2_apply_closure(c1, NULL);
+    Value *fin_result = idris2_apply_closure(c1, NULL);
+    idris2_removeReference(fin_result);
   }
 
   switch (v->header.tag) {
@@ -1023,11 +1024,11 @@ void idris2_removeReference(Value *elem) {
       break;
 
     case GC_POINTER_TAG: {
-      /* maybe here we need to invoke onCollectAny */
       Value_GCPointer *vPtr = (Value_GCPointer *)elem;
       Value *closure1 =
           idris2_apply_closure((Value *)vPtr->onCollectFct, (Value *)vPtr->p);
-      idris2_apply_closure(closure1, NULL);
+      Value *fin_result = idris2_apply_closure(closure1, NULL);
+      idris2_removeReference(fin_result);
       idris2_removeReference((Value *)vPtr->p);
       break;
     }

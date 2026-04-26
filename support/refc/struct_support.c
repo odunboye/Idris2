@@ -151,7 +151,13 @@ Value *idris2_prim__getField(Value *struct_name, Value *IDRIS2_UNUSED _e1,
   void *raw = ((Value_Pointer *)struct_ptr)->p;
   idris2_struct_t *desc = idris2_find_struct(sname);
   IDRIS2_REFC_VERIFY(desc, "prim__getField: unknown struct '%s'", sname);
-  return idris2_struct_get_field(desc, raw, fname);
+  Value *result = idris2_struct_get_field(desc, raw, fname);
+  /* callee-consumes convention: release the Value wrappers now that we've
+   * extracted the raw pointers and built the result. */
+  idris2_removeReference(struct_name);
+  idris2_removeReference(field_name);
+  idris2_removeReference(struct_ptr);
+  return result;
 }
 
 Value *idris2_prim__setField(Value *struct_name, Value *IDRIS2_UNUSED _e1,
@@ -164,6 +170,12 @@ Value *idris2_prim__setField(Value *struct_name, Value *IDRIS2_UNUSED _e1,
   idris2_struct_t *desc = idris2_find_struct(sname);
   IDRIS2_REFC_VERIFY(desc, "prim__setField: unknown struct '%s'", sname);
   idris2_struct_set_field(desc, raw, fname, val);
+  /* callee-consumes convention: release all transferred Value wrappers.
+   * set_field has already extracted the inner C value from val. */
+  idris2_removeReference(struct_name);
+  idris2_removeReference(field_name);
+  idris2_removeReference(struct_ptr);
+  idris2_removeReference(val);
   return NULL;
 }
 #pragma GCC diagnostic pop
