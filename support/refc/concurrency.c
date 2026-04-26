@@ -145,6 +145,7 @@ Value *refc_makeBarrier(int64_t numThreads) {
   b->header.tag = BARRIER_TAG;
   b->total = (int)numThreads;
   b->arrived = 0;
+  b->generation = 0;
   int r = pthread_mutex_init(&b->mutex, NULL);
   IDRIS2_REFC_VERIFY(!r, "pthread_mutex_init failed: %s", strerror(r));
   r = pthread_cond_init(&b->cond, NULL);
@@ -156,12 +157,19 @@ Value *refc_barrierWait(Value *barrier) {
   Value_Barrier *b = (Value_Barrier *)barrier;
   idris2_safepoint_park_for_blocking();
   pthread_mutex_lock(&b->mutex);
+  int gen = b->generation; /* capture phase before incrementing arrived */
   b->arrived++;
   if (b->arrived == b->total) {
+    /* Last thread: complete this phase and wake all waiters. */
     b->arrived = 0;
+    b->generation++;
     pthread_cond_broadcast(&b->cond);
   } else {
-    while (b->arrived != 0)
+    /* Wait for the generation to advance, not for arrived to reach 0.
+     * Using arrived==0 as the condition causes an ABA race: a new wave can
+     * increment arrived before a woken thread re-checks, sending it back
+     * to sleep and stalling the barrier. */
+    while (b->generation == gen)
       pthread_cond_wait(&b->cond, &b->mutex);
   }
   pthread_mutex_unlock(&b->mutex);

@@ -266,8 +266,9 @@ typedef struct {
   Value_header header;
   pthread_mutex_t mutex;
   pthread_cond_t cond;
-  int total;   /* number of threads that must arrive */
-  int arrived; /* number that have arrived so far */
+  int total;      /* number of threads that must arrive */
+  int arrived;    /* number that have arrived so far in this phase */
+  int generation; /* incremented each time the barrier completes a phase */
 } Value_Barrier;
 #endif /* IDRIS2_NO_THREADS */
 

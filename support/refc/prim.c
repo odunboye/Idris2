@@ -168,14 +168,23 @@ Value *idris2_Data_IOArray_Prims_prim__newArray(Value *IDRIS2_UNUSED erased,
                                                 Value *_length, Value *v,
                                                 Value *IDRIS2_UNUSED _word) {
   int length = idris2_vp_to_Int64(_length);
+  /* Caller transfers ownership of _length (callee-consumes convention).
+   * We've extracted the integer value; release the reference now. */
+  idris2_removeReference(_length);
   Value_Array *a = idris2_makeArray(length);
 
-  /* Slots have already been memset to 0 by idris2_makeArray.  Plain
-   * assignment to an _Atomic-qualified lvalue is a seq_cst atomic store
-   * per C11; the array is not yet visible to other threads, so a relaxed
-   * store would also be correct, but seq_cst is essentially free here. */
-  for (int i = 0; i < length; i++) {
-    a->arr[i] = idris2_newReference(v);
+  /* Caller transfers one reference to v.  Each slot needs its own reference.
+   * Use newReference for the first (length-1) slots, then store the
+   * transferred reference directly in the last slot — no phantom bump.
+   * For length == 0 there are no slots; release the transferred reference. */
+  if (length == 0) {
+    idris2_removeReference(v);
+  } else {
+    for (int i = 0; i < length - 1; i++) {
+      a->arr[i] = idris2_newReference(v);
+    }
+    /* Consume the transferred reference for the final slot. */
+    a->arr[length - 1] = v;
   }
 
   return (Value *)a;
@@ -237,7 +246,10 @@ Value *idris2_Prelude_IO_prim__onCollect(Value *IDRIS2_UNUSED _erased,
                                          Value *IDRIS2_UNUSED _world) {
   Value_GCPointer *retVal = IDRIS2_NEW_VALUE(Value_GCPointer);
   retVal->header.tag = GC_POINTER_TAG;
-  retVal->p = (Value_Pointer *)idris2_newReference(_anyPtr);
+  /* Caller transfers ownership of _anyPtr and _freeingFunction
+   * (callee-consumes convention).  Store both transferred references
+   * directly — no extra newReference needed. */
+  retVal->p = (Value_Pointer *)_anyPtr;
   retVal->onCollectFct = (Value_Closure *)_freeingFunction;
   return (Value *)retVal;
 }
@@ -247,7 +259,10 @@ Value *idris2_Prelude_IO_prim__onCollectAny(Value *_anyPtr,
                                             Value *IDRIS2_UNUSED _world) {
   Value_GCPointer *retVal = IDRIS2_NEW_VALUE(Value_GCPointer);
   retVal->header.tag = GC_POINTER_TAG;
-  retVal->p = (Value_Pointer *)idris2_newReference(_anyPtr);
+  /* Caller transfers ownership of _anyPtr and _freeingFunction
+   * (callee-consumes convention).  Store both transferred references
+   * directly — no extra newReference needed. */
+  retVal->p = (Value_Pointer *)_anyPtr;
   retVal->onCollectFct = (Value_Closure *)_freeingFunction;
   return (Value *)retVal;
 }
