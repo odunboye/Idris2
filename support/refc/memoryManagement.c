@@ -296,7 +296,21 @@ Value *idris2_newReference(Value *source) {
 #define CC_ROOTS_THRESHOLD 256
 
 static Value **cc_roots = NULL;
+/* cc_roots_len is written under CC_LOCK and read both under CC_LOCK and
+ * outside CC_LOCK (for the cc_roots_len >= CC_ROOTS_THRESHOLD hint in
+ * idris2_removeReference).  In threaded builds, declare it _Atomic so that
+ * the out-of-lock reads are not data races (TSan fix).  The atomic ops under
+ * CC_LOCK use memory_order_relaxed; the mutex provides the required fences.
+ * The hint reads outside CC_LOCK also use relaxed — a slightly stale count
+ * only means collection is triggered a step early or late, which is benign. */
+#ifndef IDRIS2_NO_THREADS
+static _Atomic size_t cc_roots_len = 0;
+#define CC_ROOTS_LEN_HINT()                                                    \
+  atomic_load_explicit(&cc_roots_len, memory_order_relaxed)
+#else
 static size_t cc_roots_len = 0;
+#define CC_ROOTS_LEN_HINT() cc_roots_len
+#endif
 static size_t cc_roots_cap = 0;
 
 /* Cycle-collector mutex.
@@ -863,8 +877,8 @@ void idris2_removeReference(Value *elem) {
        * call. Triggering it mid-recursion lets markGrey trial-decrement
        * refcounts of objects that the ongoing recursive free is still
        * iterating over, leading to double-frees and use-after-free errors. */
-      if (cc_roots_len >= CC_ROOTS_THRESHOLD && idris2_removeRef_depth == 0 &&
-          idris2_cc_lock_depth == 0)
+      if (CC_ROOTS_LEN_HINT() >= CC_ROOTS_THRESHOLD &&
+          idris2_removeRef_depth == 0 && idris2_cc_lock_depth == 0)
         idris2_collectCycles();
       return;
     }
@@ -993,7 +1007,7 @@ void idris2_removeReference(Value *elem) {
      * Also skip if cc_mutex is held: collectCycles would deadlock (see
      * idris2_cc_lock_depth comment above). */
     if (idris2_removeRef_depth == 0 && idris2_cc_lock_depth == 0 &&
-        cc_roots_len >= CC_ROOTS_THRESHOLD)
+        CC_ROOTS_LEN_HINT() >= CC_ROOTS_THRESHOLD)
       idris2_collectCycles();
   }
 }

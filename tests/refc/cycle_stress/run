@@ -1,0 +1,4 @@
+. ../../testutils.sh
+
+idris2 --cg refc -p base -o cycle_stress input.idr
+$VALGRIND ./build/exec/cycle_stress
