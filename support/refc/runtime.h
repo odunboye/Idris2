@@ -1,6 +1,7 @@
 #pragma once
 
 #include "cBackend.h"
+#include "safepoint.h"
 
 void idris2_missing_ffi(void);
 

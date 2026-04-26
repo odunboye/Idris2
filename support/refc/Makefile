@@ -4,7 +4,9 @@ TARGET = libidris2_refc
 
 LIBTARGET = $(TARGET).a
 
-SRCS := $(wildcard *.c)
+ALL_SRCS := $(wildcard *.c)
+BENCH_SRCS := bench_removeref.c
+SRCS := $(filter-out $(BENCH_SRCS),$(ALL_SRCS))
 OBJS = $(SRCS:.c=.o)
 DEPS = $(OBJS:.o=.d)
 
@@ -152,6 +154,39 @@ install-arm-cm33: build-arm-cm33
 	mkdir -p $(CROSS_INSTALL_DIR)/lib $(CROSS_INSTALL_DIR)/include/idris2_refc
 	install -m 644 build/arm-cm33/libidris2_refc.a $(CROSS_INSTALL_DIR)/lib/
 	install -m 644 *.h $(CROSS_INSTALL_DIR)/include/idris2_refc/
+
+## -------------------------------------------------------------------------
+## Benchmarks  (see bench_removeref.sh for the two-variant runner)
+## -------------------------------------------------------------------------
+
+LIBIDRIS2_SUPPORT := $(HOME)/.idris2/idris2-0.8.0/lib/libidris2_support.a
+BENCH_INC := -I. -I/opt/homebrew/include
+BENCH_LINK := $(LIBIDRIS2_SUPPORT) -L/opt/homebrew/lib -lgmp -lpthread
+
+# With CC_LOCK (current threaded build — links the already-built library).
+bench_removeref_threads: bench_removeref.c $(LIBTARGET)
+	$(CC) -O2 $(BENCH_INC) bench_removeref.c -o $@ $(LIBTARGET) $(BENCH_LINK)
+
+# Without any locks (IDRIS2_NO_THREADS baseline — compiles all sources fresh
+# into a separate directory so the normal .o files are not clobbered).
+bench_removeref_nothreads: bench_removeref.c $(SRCS)
+	mkdir -p _bench_nt
+	$(CC) -O2 $(BENCH_INC) -DIDRIS2_NO_THREADS -c $(SRCS) -o /dev/null 2>/dev/null; \
+	for s in $(SRCS); do \
+	  $(CC) -O2 $(BENCH_INC) -DIDRIS2_NO_THREADS -c $$s -o _bench_nt/$${s%.c}.o; \
+	done
+	$(AR) rc _bench_nt/libidris2_refc_nt.a _bench_nt/*.o
+	$(RANLIB) _bench_nt/libidris2_refc_nt.a
+	$(CC) -O2 $(BENCH_INC) -DIDRIS2_NO_THREADS bench_removeref.c -o $@ \
+	    _bench_nt/libidris2_refc_nt.a $(BENCH_LINK)
+
+.PHONY: bench
+bench: bench_removeref_threads bench_removeref_nothreads
+	@echo "=== With CC_LOCK (current — threaded) ==="
+	./bench_removeref_threads
+	@echo ""
+	@echo "=== Without locks (IDRIS2_NO_THREADS baseline) ==="
+	./bench_removeref_nothreads
 
 .PHONY: install
 install: build

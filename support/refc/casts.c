@@ -1,10 +1,18 @@
 #include "casts.h"
 #include "utf8.h"
 
+#include <errno.h>
 #include <inttypes.h>
+#include <math.h>
 
 Value *idris2_cast_String_to_Char_impl(Value *s) {
   const char *str = ((Value_String *)s)->str;
+  /* Empty-string guard: utf8_decode on an empty buffer reads past the
+   * '\0' terminator and produces an indeterminate codepoint.  Return
+   * '\0' so that cast "" to Char is well-defined rather than UB.
+   * The Idris-level cast is partial; this is a runtime safety net. */
+  if (str == NULL || str[0] == '\0')
+    return idris2_mkChar(0);
   uint32_t cp;
   utf8_decode(str, &cp);
   return idris2_mkChar(cp);
@@ -94,13 +102,18 @@ Value *idris2_cast_Int64_to_String(Value *input) {
 }
 
 Value *idris2_cast_Double_to_Integer(Value *input) {
+  double d = idris2_vp_to_Double(input);
+  /* mpz_set_d / (int64_t)cast are undefined for NaN and +/-Inf.
+   * Clamp non-finite inputs to 0 so the cast is total rather than UB. */
+  if (!isfinite(d))
+    d = 0.0;
 #ifndef IDRIS2_NO_GMP
   Value_Integer *retVal = idris2_mkInteger();
-  mpz_set_d(IDRIS2_INT_MPZ(retVal), idris2_vp_to_Double(input));
+  mpz_set_d(IDRIS2_INT_MPZ(retVal), d);
   return (Value *)retVal;
 #else
   Value_Integer *retVal = idris2_mkInteger();
-  retVal->i = (int64_t)idris2_vp_to_Double(input);
+  retVal->i = (int64_t)d;
   return (Value *)retVal;
 #endif
 }
@@ -132,39 +145,80 @@ Value *idris2_cast_Char_to_String(Value *input) {
   return (Value *)retVal;
 }
 
+/* Parse `s` as a signed decimal, clamp to [lo, hi], return 0 on garbage.
+ * Replaces the former atoi() calls, which had UB on overflow and silently
+ * returned 0 for unparseable input without any range check. */
+static int64_t idris2_parse_signed_clamped(const char *s, int64_t lo,
+                                           int64_t hi) {
+  char *end;
+  errno = 0;
+  long long v = strtoll(s, &end, 10);
+  if (end == s)
+    return 0;
+  if (errno == ERANGE || v < lo)
+    return lo;
+  if (v > hi)
+    return hi;
+  return (int64_t)v;
+}
+
+static uint64_t idris2_parse_unsigned_clamped(const char *s, uint64_t hi) {
+  char *end;
+  errno = 0;
+  /* Reject a leading '-': strtoull silently wraps negatives, which would
+   * turn e.g. "-1" into UINT64_MAX. */
+  while (*s == ' ' || *s == '\t')
+    s++;
+  if (*s == '-')
+    return 0;
+  unsigned long long v = strtoull(s, &end, 10);
+  if (end == s)
+    return 0;
+  if (errno == ERANGE || v > hi)
+    return hi;
+  return (uint64_t)v;
+}
+
 Value *idris2_cast_String_to_Bits8(Value *input) {
   Value_String *from = (Value_String *)input;
-  return (Value *)idris2_mkBits8((uint8_t)atoi(from->str));
+  return (Value *)idris2_mkBits8(
+      (uint8_t)idris2_parse_unsigned_clamped(from->str, UINT8_MAX));
 }
 
 Value *idris2_cast_String_to_Bits16(Value *input) {
   Value_String *from = (Value_String *)input;
-  return (Value *)idris2_mkBits16((uint16_t)atoi(from->str));
+  return (Value *)idris2_mkBits16(
+      (uint16_t)idris2_parse_unsigned_clamped(from->str, UINT16_MAX));
 }
 
 Value *idris2_cast_String_to_Bits32(Value *input) {
   Value_String *from = (Value_String *)input;
-  return (Value *)idris2_mkBits32((uint32_t)atoi(from->str));
+  return (Value *)idris2_mkBits32(
+      (uint32_t)idris2_parse_unsigned_clamped(from->str, UINT32_MAX));
 }
 
 Value *idris2_cast_String_to_Bits64(Value *input) {
   Value_String *from = (Value_String *)input;
-  return (Value *)idris2_mkBits64((uint64_t)strtoull(from->str, NULL, 10));
+  return (Value *)idris2_mkBits64(
+      idris2_parse_unsigned_clamped(from->str, UINT64_MAX));
 }
 
 Value *idris2_cast_String_to_Int8(Value *input) {
   Value_String *from = (Value_String *)input;
-  return (Value *)idris2_mkInt8((int8_t)atoi(from->str));
+  return (Value *)idris2_mkInt8(
+      (int8_t)idris2_parse_signed_clamped(from->str, INT8_MIN, INT8_MAX));
 }
 
 Value *idris2_cast_String_to_Int16(Value *input) {
   Value_String *from = (Value_String *)input;
-  return (Value *)idris2_mkInt16((int16_t)atoi(from->str));
+  return (Value *)idris2_mkInt16(
+      (int16_t)idris2_parse_signed_clamped(from->str, INT16_MIN, INT16_MAX));
 }
 
 Value *idris2_cast_String_to_Int32(Value *input) {
   Value_String *from = (Value_String *)input;
-  return (Value *)idris2_mkInt32((int32_t)atoi(from->str));
+  return (Value *)idris2_mkInt32(
+      (int32_t)idris2_parse_signed_clamped(from->str, INT32_MIN, INT32_MAX));
 }
 
 Value *idris2_cast_String_to_Int64(Value *input) {

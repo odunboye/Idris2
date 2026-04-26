@@ -1,6 +1,7 @@
 #pragma once
 
 #include "idris2_config.h"
+#include "refc_util.h"
 
 #ifndef IDRIS2_NO_THREADS
 #include <pthread.h>

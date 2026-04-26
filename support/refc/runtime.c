@@ -52,10 +52,22 @@ typedef Value *(*const FUN16)(Value *, Value *, Value *, Value *, Value *,
                               Value *);
 typedef Value *(*const FUNStar)(Value **);
 
-/* The closure dispatch below intentionally casts ClosureFun to FUN1..FUN16 to
- * implement runtime-arity dispatch.  This is a well-known C idiom that is
- * undefined behaviour in the standard but works on all targeted platforms;
- * suppress the compiler's cast-function-type warning for this function only. */
+/* The closure dispatch below intentionally casts ClosureFun (Value*(*)()) to
+ * FUN1..FUN16 (Value*(*)(Value*, ...)) to implement runtime-arity dispatch.
+ *
+ * This is formally undefined behaviour under the C standard (incompatible
+ * function pointer types), but is safe in practice because:
+ *   (a) All targeted platforms (x86-64, AArch64, RISC-V, WASM) use a single
+ *       calling convention where extra arguments are passed in registers or on
+ *       the stack and a callee that accepts fewer arguments simply ignores them.
+ *   (b) The codegen guarantees that every closure is called with exactly the
+ *       arity it was created with, so no mismatch can arise at runtime.
+ *   (c) LTO/devirtualization cannot see through the cast at this call site
+ *       because the function pointer is stored in a struct and loaded at
+ *       runtime; no compiler currently optimises across such a cast.
+ *
+ * The pragmas below suppress -Wcast-function-type / -Wcast-function-type-mismatch
+ * only for this function so the rest of the codebase still gets the warning. */
 #if defined(__clang__)
 #pragma clang diagnostic push
 #pragma clang diagnostic ignored "-Wcast-function-type-mismatch"
@@ -131,11 +143,22 @@ Value *idris2_trampoline(Value *it) {
       break;
 
     it = idris2_dispatch_closure(clos);
-    if (idris2_isUnique(clos)) {
+    /* Atomic decrement: fetch_sub returns the value *before* the sub, so
+     * an old value of 1 means we just dropped the last reference and own
+     * the free.  memory_order_acq_rel pairs with any prior release that
+     * published state into this closure.  Skip immortal values — a blind
+     * decrement would demote UINT32_MAX to UINT32_MAX-1 and lose immortal
+     * status permanently.  This matches the pattern in
+     * idris2_removeReference and CC_CHILD_DEC. */
+    uint32_t rc = atomic_load_explicit(&clos->header.refCounter,
+                                       memory_order_relaxed);
+    if (rc == IDRIS2_VP_REFCOUNTER_MAX)
+      continue;
+    uint32_t old = atomic_fetch_sub_explicit(&clos->header.refCounter, 1,
+                                             memory_order_acq_rel);
+    if (old == 1) {
       idris2_cc_remove_if_buffered((Value *)clos);
       IDRIS2_FREE(clos);
-    } else {
-      --clos->header.refCounter;
     }
   }
   return it;
@@ -147,7 +170,12 @@ Value *idris2_tailcall_apply_closure(Value *_clos, Value *arg) {
   Value_Closure *newclos = idris2_mkClosure(
       clos->f, clos->arity, clos->filled + 1 /* expanding a payload */);
 
-  if (clos->header.refCounter <= 1) {
+  /* Relaxed load: we only need the threshold (<=1 vs >1) to decide whether
+   * to bump arg refcounts; the actual decrement below is the synchronising
+   * event. */
+  uint32_t rc = atomic_load_explicit(&clos->header.refCounter,
+                                     memory_order_relaxed);
+  if (rc <= 1) {
     memcpy(newclos->args, clos->args, sizeof(Value *) * clos->filled);
   } else {
     // if the closure has multiple references, then apply newReference to
@@ -157,11 +185,14 @@ Value *idris2_tailcall_apply_closure(Value *_clos, Value *arg) {
   }
   newclos->args[clos->filled] = arg; // add argument to new arglist
 
-  if (idris2_isUnique(clos)) {
-    idris2_cc_remove_if_buffered((Value *)clos);
-    IDRIS2_FREE(clos);
-  } else {
-    --clos->header.refCounter;
+  /* Skip immortal values — see the matching comment in idris2_trampoline. */
+  if (rc != IDRIS2_VP_REFCOUNTER_MAX) {
+    uint32_t old = atomic_fetch_sub_explicit(&clos->header.refCounter, 1,
+                                             memory_order_acq_rel);
+    if (old == 1) {
+      idris2_cc_remove_if_buffered((Value *)clos);
+      IDRIS2_FREE(clos);
+    }
   }
 
   return (Value *)newclos;
@@ -175,10 +206,19 @@ void idris2_removeReuseConstructor(Value_Constructor *constr) {
   if (!constr) {
     return;
   }
-  IDRIS2_REFC_VERIFY(constr->header.refCounter > 0, "refCounter %lld",
-                     (long long)constr->header.refCounter);
-  constr->header.refCounter--;
-  if (constr->header.refCounter == 0) {
+  /* Immortal values must not be decremented — see the matching guard in
+   * idris2_trampoline. */
+  uint32_t rc = atomic_load_explicit(&constr->header.refCounter,
+                                     memory_order_relaxed);
+  if (rc == IDRIS2_VP_REFCOUNTER_MAX)
+    return;
+  /* Atomic decrement; fetch_sub returns the pre-decrement value.  An old
+   * value of 0 indicates double-free (the VERIFY previously caught this
+   * non-atomically); fold both the check and the decrement into one op. */
+  uint32_t old = atomic_fetch_sub_explicit(&constr->header.refCounter, 1,
+                                           memory_order_acq_rel);
+  IDRIS2_REFC_VERIFY(old > 0, "refCounter underflow");
+  if (old == 1) {
     IDRIS2_FREE(constr);
   }
 }

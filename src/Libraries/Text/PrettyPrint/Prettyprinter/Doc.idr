@@ -592,7 +592,7 @@ removeTrailingWhitespace : SimpleDocStream ann -> SimpleDocStream ann
 removeTrailingWhitespace = fromMaybe internalError . go (RecordedWithespace [] 0)
   where
     prependEmptyLines : List Int -> SimpleDocStream ann -> SimpleDocStream ann
-    prependEmptyLines is sds0 = foldr (\_, sds => SLine 0 sds) sds0 is
+    prependEmptyLines is sds0 = foldr (\ _, sds => SLine 0 sds) sds0 is
 
     commitWhitespace : List Int -> Int -> SimpleDocStream ann -> SimpleDocStream ann
     commitWhitespace [] 0 sds = sds
@@ -702,7 +702,7 @@ layoutWadlerLeijen fits pageWidth_ doc = best 0 0 (Cons 0 doc Nil)
 ||| Layout a document with unbounded page width.
 export
 layoutUnbounded : Doc ann -> SimpleDocStream ann
-layoutUnbounded = layoutWadlerLeijen (\_, _, _, sdoc => True) Unbounded
+layoutUnbounded = layoutWadlerLeijen (\ _, _, _, sdoc => True) Unbounded
 
 fits : Int -> SimpleDocStream ann -> Bool
 fits w s = if w < 0 then False

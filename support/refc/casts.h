@@ -206,13 +206,17 @@ Value *idris2_cast_Bits16_to_String(Value *input);
 #define idris2_cast_Bits32_to_Bits64(x)                                        \
   (idris2_mkBits64((uint64_t)idris2_vp_to_Bits32(x)))
 #define idris2_cast_Bits32_to_Int8(x)                                          \
-  (idris2_mkBits8((int8_t)idris2_vp_to_Bits32(x)))
+  (idris2_mkInt8((int8_t)idris2_vp_to_Bits32(x)))
 #define idris2_cast_Bits32_to_Int16(x)                                         \
-  (idris2_mkBits16((int16_t)idris2_vp_to_Bits32(x)))
+  (idris2_mkInt16((int16_t)idris2_vp_to_Bits32(x)))
 #define idris2_cast_Bits32_to_Int32(x)                                         \
-  (idris2_mkBits32((int32_t)idris2_vp_to_Bits32(x)))
+  (idris2_mkInt32((int32_t)idris2_vp_to_Bits32(x)))
+/* Previously used idris2_mkBits64 here, which produces a Value with
+ * BITS64_TAG (4) instead of INT64_TAG (8).  The tag mismatch causes wrong
+ * behaviour in any code that dispatches on the tag (cycle collector, debug
+ * dumps, future tag-checked paths). */
 #define idris2_cast_Bits32_to_Int64(x)                                         \
-  (idris2_mkBits64((int64_t)idris2_vp_to_Bits32(x)))
+  (idris2_mkInt64((int64_t)idris2_vp_to_Bits32(x)))
 Value *idris2_cast_Bits32_to_Integer(Value *input);
 #define idris2_cast_Bits32_to_Double(x)                                        \
   (idris2_mkDouble((double)idris2_vp_to_Bits32(x)))
