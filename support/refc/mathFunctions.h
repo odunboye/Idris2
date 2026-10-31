@@ -22,15 +22,28 @@ int idris2_cmp_Integer(Value *l, Value *r);
 #define idris2_binop(ty, op, l, r)                                             \
   ((Value *)idris2_mk##ty(idris2_vp_to_##ty(l) op idris2_vp_to_##ty(r)))
 
+/* Machine arithmetic is modular. Use unsigned operands before evaluating
+ * the operation, not merely a cast after signed overflow has occurred. */
+static inline int64_t idris2_signed_bits(uint64_t bits, unsigned width) {
+  uint64_t mask = UINT64_MAX >> (64 - width);
+  bits &= mask;
+  return bits <= (mask >> 1) ? (int64_t)bits
+                            : -1 - (int64_t)(mask - bits);
+}
+
+#define idris2_wrapping_binop(ty, width, op, l, r) \
+  (idris2_mk##ty(idris2_signed_bits( \
+      (uint64_t)idris2_vp_to_##ty(l) op (uint64_t)idris2_vp_to_##ty(r), width)))
+
 /* add */
 #define idris2_add_Bits8(l, r) (idris2_binop(Bits8, +, l, r))
 #define idris2_add_Bits16(l, r) (idris2_binop(Bits16, +, l, r))
 #define idris2_add_Bits32(l, r) (idris2_binop(Bits32, +, l, r))
 #define idris2_add_Bits64(l, r) (idris2_binop(Bits64, +, l, r))
-#define idris2_add_Int8(l, r) (idris2_binop(Int8, +, l, r))
-#define idris2_add_Int16(l, r) (idris2_binop(Int16, +, l, r))
-#define idris2_add_Int32(l, r) (idris2_binop(Int32, +, l, r))
-#define idris2_add_Int64(l, r) (idris2_binop(Int64, +, l, r))
+#define idris2_add_Int8(l, r) (idris2_wrapping_binop(Int8, 8, +, l, r))
+#define idris2_add_Int16(l, r) (idris2_wrapping_binop(Int16, 16, +, l, r))
+#define idris2_add_Int32(l, r) (idris2_wrapping_binop(Int32, 32, +, l, r))
+#define idris2_add_Int64(l, r) (idris2_wrapping_binop(Int64, 64, +, l, r))
 Value *idris2_add_Integer(Value *x, Value *y);
 #define idris2_add_Double(l, r) (idris2_binop(Double, +, l, r))
 
@@ -39,34 +52,36 @@ Value *idris2_add_Integer(Value *x, Value *y);
 #define idris2_sub_Bits16(l, r) (idris2_binop(Bits16, -, l, r))
 #define idris2_sub_Bits32(l, r) (idris2_binop(Bits32, -, l, r))
 #define idris2_sub_Bits64(l, r) (idris2_binop(Bits64, -, l, r))
-#define idris2_sub_Int8(l, r) (idris2_binop(Int8, -, l, r))
-#define idris2_sub_Int16(l, r) (idris2_binop(Int16, -, l, r))
-#define idris2_sub_Int32(l, r) (idris2_binop(Int32, -, l, r))
-#define idris2_sub_Int64(l, r) (idris2_binop(Int64, -, l, r))
+#define idris2_sub_Int8(l, r) (idris2_wrapping_binop(Int8, 8, -, l, r))
+#define idris2_sub_Int16(l, r) (idris2_wrapping_binop(Int16, 16, -, l, r))
+#define idris2_sub_Int32(l, r) (idris2_wrapping_binop(Int32, 32, -, l, r))
+#define idris2_sub_Int64(l, r) (idris2_wrapping_binop(Int64, 64, -, l, r))
 Value *idris2_sub_Integer(Value *x, Value *y);
 #define idris2_sub_Double(l, r) (idris2_binop(Double, -, l, r))
 
 /* negate */
-#define idris2_negate_Int8(x) ((Value *)idris2_mkInt8(-(idris2_vp_to_Int8(x))))
-#define idris2_negate_Int16(x)                                                 \
-  ((Value *)idris2_mkInt16(-(idris2_vp_to_Int16(x))))
-#define idris2_negate_Int32(x)                                                 \
-  ((Value *)idris2_mkInt32(-(idris2_vp_to_Int32(x))))
-#define idris2_negate_Int64(x)                                                 \
-  ((Value *)idris2_mkInt64(-(idris2_vp_to_Int64(x))))
+#define idris2_negate_Int8(x) \
+  (idris2_mkInt8(idris2_signed_bits(UINT64_C(0) - (uint64_t)idris2_vp_to_Int8(x), 8)))
+#define idris2_negate_Int16(x) \
+  (idris2_mkInt16(idris2_signed_bits(UINT64_C(0) - (uint64_t)idris2_vp_to_Int16(x), 16)))
+#define idris2_negate_Int32(x) \
+  (idris2_mkInt32(idris2_signed_bits(UINT64_C(0) - (uint64_t)idris2_vp_to_Int32(x), 32)))
+#define idris2_negate_Int64(x) \
+  (idris2_mkInt64(idris2_signed_bits(UINT64_C(0) - (uint64_t)idris2_vp_to_Int64(x), 64)))
 Value *idris2_negate_Integer(Value *x);
 #define idris2_negate_Double(x)                                                \
   ((Value *)idris2_mkDouble(-(idris2_vp_to_Double(x))))
 
 /* mul */
 #define idris2_mul_Bits8(l, r) (idris2_binop(Bits8, *, l, r))
-#define idris2_mul_Bits16(l, r) (idris2_binop(Bits16, *, l, r))
+#define idris2_mul_Bits16(l, r) \
+  (idris2_mkBits16((uint32_t)idris2_vp_to_Bits16(l) * (uint32_t)idris2_vp_to_Bits16(r)))
 #define idris2_mul_Bits32(l, r) (idris2_binop(Bits32, *, l, r))
 #define idris2_mul_Bits64(l, r) (idris2_binop(Bits64, *, l, r))
-#define idris2_mul_Int8(l, r) (idris2_binop(Int8, *, l, r))
-#define idris2_mul_Int16(l, r) (idris2_binop(Int16, *, l, r))
-#define idris2_mul_Int32(l, r) (idris2_binop(Int32, *, l, r))
-#define idris2_mul_Int64(l, r) (idris2_binop(Int64, *, l, r))
+#define idris2_mul_Int8(l, r) (idris2_wrapping_binop(Int8, 8, *, l, r))
+#define idris2_mul_Int16(l, r) (idris2_wrapping_binop(Int16, 16, *, l, r))
+#define idris2_mul_Int32(l, r) (idris2_wrapping_binop(Int32, 32, *, l, r))
+#define idris2_mul_Int64(l, r) (idris2_wrapping_binop(Int64, 64, *, l, r))
 Value *idris2_mul_Integer(Value *x, Value *y);
 #define idris2_mul_Double(l, r) (idris2_binop(Double, *, l, r))
 
@@ -93,15 +108,28 @@ Value *idris2_mod_Int32(Value *x, Value *y);
 Value *idris2_mod_Int64(Value *x, Value *y);
 Value *idris2_mod_Integer(Value *x, Value *y);
 
+/* Unsigned left shift avoids signed-negative/overflow UB. */
+static inline uint64_t idris2_shift_left_bits(uint64_t bits, uint64_t count) {
+  return count < 64 ? bits << count : UINT64_C(0);
+}
+
 /* shiftl */
-#define idris2_shiftl_Bits8(l, r) (idris2_binop(Bits8, <<, l, r))
-#define idris2_shiftl_Bits16(l, r) (idris2_binop(Bits16, <<, l, r))
-#define idris2_shiftl_Bits32(l, r) (idris2_binop(Bits32, <<, l, r))
-#define idris2_shiftl_Bits64(l, r) (idris2_binop(Bits64, <<, l, r))
-#define idris2_shiftl_Int8(l, r) (idris2_binop(Int8, <<, l, r))
-#define idris2_shiftl_Int16(l, r) (idris2_binop(Int16, <<, l, r))
-#define idris2_shiftl_Int32(l, r) (idris2_binop(Int32, <<, l, r))
-#define idris2_shiftl_Int64(l, r) (idris2_binop(Int64, <<, l, r))
+#define idris2_shiftl_Bits8(l, r) \
+  (idris2_mkBits8(idris2_shift_left_bits((uint64_t)idris2_vp_to_Bits8(l), (uint64_t)idris2_vp_to_Bits8(r))))
+#define idris2_shiftl_Bits16(l, r) \
+  (idris2_mkBits16(idris2_shift_left_bits((uint64_t)idris2_vp_to_Bits16(l), (uint64_t)idris2_vp_to_Bits16(r))))
+#define idris2_shiftl_Bits32(l, r) \
+  (idris2_mkBits32(idris2_shift_left_bits((uint64_t)idris2_vp_to_Bits32(l), (uint64_t)idris2_vp_to_Bits32(r))))
+#define idris2_shiftl_Bits64(l, r) \
+  (idris2_mkBits64(idris2_shift_left_bits((uint64_t)idris2_vp_to_Bits64(l), (uint64_t)idris2_vp_to_Bits64(r))))
+#define idris2_shiftl_Int8(l, r) \
+  (idris2_mkInt8(idris2_signed_bits(idris2_shift_left_bits((uint64_t)idris2_vp_to_Int8(l), (uint64_t)idris2_vp_to_Int8(r)), 8)))
+#define idris2_shiftl_Int16(l, r) \
+  (idris2_mkInt16(idris2_signed_bits(idris2_shift_left_bits((uint64_t)idris2_vp_to_Int16(l), (uint64_t)idris2_vp_to_Int16(r)), 16)))
+#define idris2_shiftl_Int32(l, r) \
+  (idris2_mkInt32(idris2_signed_bits(idris2_shift_left_bits((uint64_t)idris2_vp_to_Int32(l), (uint64_t)idris2_vp_to_Int32(r)), 32)))
+#define idris2_shiftl_Int64(l, r) \
+  (idris2_mkInt64(idris2_signed_bits(idris2_shift_left_bits((uint64_t)idris2_vp_to_Int64(l), (uint64_t)idris2_vp_to_Int64(r)), 64)))
 Value *idris2_shiftl_Integer(Value *x, Value *y);
 
 /* shiftr */

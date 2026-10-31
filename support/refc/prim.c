@@ -34,10 +34,11 @@ Value *idris2_Data_IORef_prim__newIORef(Value *IDRIS2_UNUSED erased,
  *
  * Phase 1 fix: atomic_load gives a torn-write-free pointer, and the
  * brief cc_lock around load+incref serializes us against concurrent
- * writeIORef's atomic_exchange + removeReference (the writer's
- * removeReference path inspects refcounts under cc_lock via
- * possibleCycleRoot / cycle collection).  The lock window is just two
- * pointer ops; no allocation, no recursion. */
+ * writeIORef's atomic_exchange. The writer releases cc_lock before
+ * removing the displaced reference: every reader of that old pointer
+ * has already retained it, and new readers can only see its replacement.
+ * This is necessary even for leaf payloads whose decref fast path does
+ * not acquire cc_lock. No user finalizer runs while publication is locked. */
 Value *idris2_Data_IORef_prim__readIORef(Value *IDRIS2_UNUSED erased,
                                          Value *_ioref,
                                          Value *IDRIS2_UNUSED _world) {
@@ -68,8 +69,12 @@ Value *idris2_Data_IORef_prim__writeIORef(Value *IDRIS2_UNUSED erased,
   Value_IORef *ioref = (Value_IORef *)_ioref;
   /* Caller transfers ownership of new_value.  Store the transferred
    * reference directly — no extra newReference needed. */
+  /* Serialize publication with readers' load+retain window. Release the
+   * lock BEFORE decref: finalizers may run user code and block or fork. */
+  idris2_cc_lock();
   Value *old =
       atomic_exchange_explicit(&ioref->v, new_value, memory_order_acq_rel);
+  idris2_cc_unlock();
   idris2_removeReference(old);
   return NULL;
 }
@@ -229,8 +234,10 @@ Value *idris2_Data_IOArray_Prims_prim__arraySet(Value *IDRIS2_UNUSED erased,
   int i = idris2_vp_to_Int64(index);
   /* Caller transfers ownership of v.  Store the transferred reference
    * directly — no extra newReference needed. */
+  idris2_cc_lock();
   Value *old =
       atomic_exchange_explicit(&a->arr[i], v, memory_order_acq_rel);
+  idris2_cc_unlock();
   idris2_removeReference(old);
   return NULL;
 }

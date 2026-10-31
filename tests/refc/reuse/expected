@@ -17,11 +17,13 @@ Value *Main_insert
 ,   Value * var_2
 )
 {
+    idris2_safepoint_poll();
     Value * tmp_35 = NULL;                                   // Main:6:24--6:31
     if (((Value_Constructor *)var_2)->tag == 0 /* Main.Leaf */) {
         Value_Constructor* constructor_36 = NULL;
         if (idris2_isUnique(var_2)) {
             constructor_36 = (Value_Constructor*)var_2;
+            for (int reuse_i = 0; reuse_i < constructor_36->total; ++reuse_i) constructor_36->args[reuse_i] = NULL;
         }
         else {
             idris2_removeReference(var_2);
@@ -50,6 +52,7 @@ Value *Main_insert
         Value_Constructor* constructor_39 = NULL;
         if (idris2_isUnique(var_2)) {
             constructor_39 = (Value_Constructor*)var_2;
+            for (int reuse_i = 0; reuse_i < constructor_39->total; ++reuse_i) constructor_39->args[reuse_i] = NULL;
         }
         else {
             idris2_newReference(var_5);

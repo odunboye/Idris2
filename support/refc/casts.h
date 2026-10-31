@@ -5,6 +5,7 @@
 #include <gmp.h>
 #endif
 #include <stdio.h>
+#include <math.h>
 
 /* Valid Unicode codepoint check for cast-to-Char.
  * Returns 0 (null char) for values that are:
@@ -102,26 +103,48 @@ Value *idris2_cast_Int64_to_Integer(Value *);
       idris2_validCodePoint((uint32_t)(int64_t)idris2_vp_to_Int64(x))))
 Value *idris2_cast_Int64_to_String(Value *);
 
-#define idris2_cast_Double_to_Bits8(x)                                         \
-  (idris2_mkBits8((uint8_t)idris2_vp_to_Double(x)))
-#define idris2_cast_Double_to_Bits16(x)                                        \
-  (idris2_mkBits16((uint16_t)idris2_vp_to_Double(x)))
-#define idris2_cast_Double_to_Bits32(x)                                        \
-  (idris2_mkBits32((uint32_t)idris2_vp_to_Double(x)))
-#define idris2_cast_Double_to_Bits64(x)                                        \
-  (idris2_mkBits64((uint64_t)idris2_vp_to_Double(x)))
-/* For Double → fixed-width signed int: truncate towards 0 via int64_t first
- * so that out-of-range doubles wrap correctly via defined C behaviour. */
-#define idris2_cast_Double_to_Int8(x)                                          \
-  (idris2_mkInt8((int8_t)(int64_t)idris2_vp_to_Double(x)))
-#define idris2_cast_Double_to_Int(x)                                           \
-  (idris2_mkInt64((int64_t)idris2_vp_to_Double(x)))
-#define idris2_cast_Double_to_Int16(x)                                         \
-  (idris2_mkInt16((int16_t)(int64_t)idris2_vp_to_Double(x)))
-#define idris2_cast_Double_to_Int32(x)                                         \
-  (idris2_mkInt32((int32_t)(int64_t)idris2_vp_to_Double(x)))
-#define idris2_cast_Double_to_Int64(x)                                         \
-  (idris2_mkInt64((int64_t)idris2_vp_to_Double(x)))
+/* Truncate then reduce modulo 2^width before the C integer conversion.
+ * Splitting at 2^63 keeps every float-to-integer conversion in range. */
+static inline uint64_t idris2_double_bits(double value, unsigned width) {
+  if (!isfinite(value))
+    return 0;
+  double modulus = ldexp(1.0, (int)width);
+  double reduced = fmod(trunc(value), modulus);
+  /* Reduce the magnitude before unsigned negation: adding 2^64 to a small
+   * negative double can round back to 2^64 and reintroduce undefined casts. */
+  int negative = reduced < 0;
+  if (negative)
+    reduced = -reduced;
+  uint64_t bits = reduced >= 0x1p63
+      ? (UINT64_C(1) << 63) + (uint64_t)(reduced - 0x1p63)
+      : (uint64_t)reduced;
+  return negative ? UINT64_C(0) - bits : bits;
+}
+
+static inline int64_t idris2_double_signed(double value, unsigned width) {
+  uint64_t mask = UINT64_MAX >> (64 - width);
+  uint64_t bits = idris2_double_bits(value, width) & mask;
+  return bits <= (mask >> 1) ? (int64_t)bits
+                            : -1 - (int64_t)(mask - bits);
+}
+
+#define idris2_cast_Double_to_Bits8(x) \
+  (idris2_mkBits8((uint8_t)idris2_double_bits(idris2_vp_to_Double(x), 8)))
+#define idris2_cast_Double_to_Bits16(x) \
+  (idris2_mkBits16((uint16_t)idris2_double_bits(idris2_vp_to_Double(x), 16)))
+#define idris2_cast_Double_to_Bits32(x) \
+  (idris2_mkBits32((uint32_t)idris2_double_bits(idris2_vp_to_Double(x), 32)))
+#define idris2_cast_Double_to_Bits64(x) \
+  (idris2_mkBits64((uint64_t)idris2_double_bits(idris2_vp_to_Double(x), 64)))
+#define idris2_cast_Double_to_Int8(x) \
+  (idris2_mkInt8(idris2_double_signed(idris2_vp_to_Double(x), 8)))
+#define idris2_cast_Double_to_Int16(x) \
+  (idris2_mkInt16(idris2_double_signed(idris2_vp_to_Double(x), 16)))
+#define idris2_cast_Double_to_Int32(x) \
+  (idris2_mkInt32(idris2_double_signed(idris2_vp_to_Double(x), 32)))
+#define idris2_cast_Double_to_Int64(x) \
+  (idris2_mkInt64(idris2_double_signed(idris2_vp_to_Double(x), 64)))
+#define idris2_cast_Double_to_Int(x) idris2_cast_Double_to_Int64(x)
 Value *idris2_cast_Double_to_Integer(Value *);
 #define idris2_cast_Double_to_Char(x)                                          \
   (idris2_mkChar(                                                              \

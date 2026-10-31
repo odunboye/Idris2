@@ -225,6 +225,9 @@ Value *onCollectStringIterator(Value_Pointer *ptr, void *IDRIS2_UNUSED null) {
   String_Iterator *it = (String_Iterator *)ptr->p;
   free(it->str);
   free(it);
+  /* The runtime transfers the pointer wrapper to this finalizer, just as
+   * it does for generated Idris callbacks. Consume that reference too. */
+  idris2_removeReference((Value *)ptr);
   return NULL;
 }
 

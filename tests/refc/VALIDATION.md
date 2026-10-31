@@ -1,0 +1,126 @@
+# RefC production validation
+
+## Current measured status
+
+Working tree based on a2a6b482, including the local upstream port and ownership
+repairs. **All 47 RefC golden tests passed** in each mode on both macOS arm64
+and local Docker Linux arm64:
+
+- normal native execution;
+- ASan + UBSan (Linux also passed with LeakSanitizer explicitly forced on);
+- TSan.
+
+All full gates rebuilt support/c and C fixtures as well as the RefC runtime.
+The expanded cycle-finalizer and new ioref-race fixtures are included, not
+skipped. These are bounded observations, not production certification.
+
+Additional evidence:
+
+- macOS: ioref-race, cycle-finalizer, concurrency, threads and cycle_stress each
+  passed 20 repeated TSan runs after the final constructor-reuse repair.
+- macOS: expanded finalizer/resurrection/shared-closure/join cases passed three
+  repeated ASan/UBSan runs during development and the final full gates.
+- Linux: standalone safepoint protocol passed 10 repeated TSan runs (10,000
+  cycles, eight workers each), including registration-during-collection checks.
+- Final Python syntax, shell syntax and git diff --check checks passed.
+
+**Earlier safepoint timeout remains unclassified.** One earlier Linux TSan run
+exceeded 60 seconds. It did not recur in the ten diagnostic runs; observed probe
+times varied substantially under VM/compiler load (roughly 12–37 seconds).
+Do not call the old timeout fixed or prove scheduler delay from this alone.
+Timeouts still fail; the harness now records elapsed time, controller phase/cycle
+via SIGUSR1, and Linux task wait states before terminating the process group.
+
+GitHub Ubuntu x86_64 CI has not been dispatched. Windows, real WASM/bare-metal
+execution and other architectures remain unvalidated. See LINUX_VALIDATION.md.
+
+## Repeatable gate
+
+From the fork root, with its compiler and required libraries already built:
+
+```sh
+python3 tests/refc/validate.py --all --instrument-dependencies
+python3 tests/refc/validate.py --all --sanitizer address --instrument-dependencies
+python3 tests/refc/validate.py --all --sanitizer thread --instrument-dependencies
+python3 tests/refc/validate.py --sanitizer thread --instrument-dependencies \
+  --repeat 20 ioref-race cycle-finalizer concurrency threads cycle_stress
+python3 tests/refc/validate.py --safepoint-only --sanitizer thread --repeat 10
+```
+
+Requirements: Python 3, POSIX host, C compiler, ar, GMP/libffi development headers,
+a built fork compiler, local prelude/base/network/contrib libraries, and
+compatible installed package metadata for fixtures using -p. Homebrew paths are
+detected on macOS. TEST_IDRIS2_DATA and NAME_VERSION are set for standalone
+prefix-hygiene testing. Linux staging details are in LINUX_VALIDATION.md.
+
+The gate builds an isolated runtime archive, prioritizes source headers, and
+passes the archive explicitly to the compiler. no-gmp gets a separate matching
+runtime. --instrument-dependencies additionally rebuilds support/c in temporary
+storage and routes fixture C compiles through the instrumented compiler wrapper.
+Fixture makefiles are forced to rebuild when switching sanitizer modes. Global
+host packages/runtime installations are not replaced.
+
+Golden stdout must match; unexpected stderr and nonzero exits fail. GCC gets
+-fno-var-tracking-assignments to avoid an informational debug-variable tracking
+limit note for enormous generated functions. Line/stack debug info and all
+sanitizer checks remain enabled; leak/race/UB reports are NOT suppressed.
+Linux address mode forces detect_leaks=1 and a nonzero leak exit code, rather
+than inheriting ambient options that could silently disable checks.
+
+--all discovers non-underscore directories with run files (47 currently). The
+embedded fixture checks native compilation with feature flags; crossCompile
+uses a fake compiler to check flag plumbing. Neither certifies target execution.
+
+## What the broader checks exposed and repaired
+
+1. Narrow string casts clamped instead of following modular primitive semantics.
+2. Struct primitives consumed borrowed arguments without caller retains.
+3. Signed machine arithmetic, negative left shifts and floating casts invoked UB.
+4. Main was not registered as a mutator, producing a TSan collector/header race;
+   new mutators could also enter during an active collection.
+5. Finalizers received transferred pointer wrappers and some paths released them
+   twice, while a handwritten iterator finalizer failed to consume its wrapper.
+6. Malloc-owned string returns were copied without releasing raw storage. Added
+   an explicit RefC owned-string annotation; borrowed/static strings stay safe.
+7. Scalar libffi callback result boxes were never released.
+8. External primitive ignored/borrowed arguments leaked their last references,
+   masking real cycle-collector execution. Added an explicit ownership table.
+9. Collector DFS freed shared children before later edges visited them. Discovery
+   and reclamation are now separate.
+10. Cyclic callbacks tried to run on trial-deleted objects and could self-park.
+    Restore/pin candidates, detach finalizers, resume mutators for callbacks,
+    then unpin and rescan; resurrection and fork/join cases now have regressions.
+11. Small Integer representation and collector colours shared header bits.
+    Representation now uses bit 7 independently of collector bits 0..2.
+12. Constructor reuse overwrote unused owned fields without releasing them.
+    Extracted fields now detach from the shell before cleanup/polls, and freed
+    buffered reuse shells leave the candidate list. Erased constructors also
+    clean up last-owned computed arguments.
+13. IORef/array publication lacked the lock shared by readers' load+retain.
+    Lock exchange only, then release displaced values outside the lock.
+14. Network resolver and receive-result allocations were not fully freed; IPv4
+    result strings need explicit owned-string handling. Port formatting is bounded.
+15. Strict Linux C11 builds needed POSIX mutex declarations; embedded checks must
+    exclude benchmarks, matching the runtime Makefile.
+
+See OWNERSHIP.md for the caller/callee table, finalization invariants and ABI
+warning. In particular, **rebuild/install headers and runtime archives together**:
+the small-integer flag layout changed. Tests use fresh artifacts; mixed-version
+installed headers or objects are not safe.
+
+## Remaining release work
+
+- Execute the clean scripted bootstrap and full workflow on GitHub Linux x86_64;
+  local Linux arm64 used equivalent manually staged bootstrap steps.
+- Investigate the old protocol timeout if it recurs using the new diagnostics;
+  extend liveness/stress runs beyond these bounded tests.
+- Audit concurrent libffi CIF initialization, callback entry from foreign OS
+  threads, pointer/string callback return lifetimes and exceptional thread exit.
+- Expand adversarial concurrent resurrection/finalization, deep-graph and array
+  publication coverage; benchmark the collector/locking changes.
+- Review machine-cast/shift/division edge policies across backends. 64-bit string
+  overflow policy was not changed by the narrow modular-cast fix.
+- Cover IPv6 and network zero-length/error paths, Windows and actual cross targets.
+- Integrate newer upstream compiler changes separately, on an integration branch.
+
+No commits, pushes, GitHub dispatches or global host installations were performed.

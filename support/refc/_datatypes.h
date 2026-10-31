@@ -151,14 +151,16 @@ typedef struct {
 typedef struct {
   Value_header header;
 #ifndef IDRIS2_NO_GMP
-  /* header.reserved == 0 → val.mpz is valid (full GMP integer)
-   * header.reserved == 1 → val.fast is valid (small-integer fast path,
+  /* header.reserved bit 7 selects val.fast rather than val.mpz.
+   * Bits 0..2 belong to cycle-collector colour/buffering state.
+   * The small-integer fast path,
    *                         no mpz_init/mpz_clear overhead) */
   union {
     mpz_t mpz;
     int64_t fast;
   } val;
-#define IDRIS2_INT_IS_SMALL(v) ((v)->header.reserved)
+#define IDRIS2_INT_SMALL_BIT 0x80u
+#define IDRIS2_INT_IS_SMALL(v) ((v)->header.reserved & IDRIS2_INT_SMALL_BIT)
 #define IDRIS2_INT_MPZ(v) ((v)->val.mpz)
 #define IDRIS2_INT_FAST(v) ((v)->val.fast)
 #else

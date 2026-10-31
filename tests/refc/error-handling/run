@@ -1,8 +1,15 @@
 . ../../testutils.sh
 
-# Test 1: idris_crash sends message to stderr and exits with code 1
+# Crash uses the configured abort hook. A direct subprocess reports the signal
+# portably without shell-generated diagnostics or platform-specific 128+N codes.
 idris2 --cg refc -o refc_crashtest TestCrash.idr
-./build/exec/refc_crashtest 2>&1; echo "exit: $?"
+python3 - <<'PY'
+import signal
+import subprocess
+result = subprocess.run(['./build/exec/refc_crashtest'], stderr=subprocess.STDOUT)
+assert result.returncode == -signal.SIGABRT, result.returncode
+print('exit: SIGABRT')
+PY
 
 # Test 2: scheme-only FFI prints the function name and exits cleanly
 idris2 --cg refc -o refc_missingffi TestMissingFFI.idr

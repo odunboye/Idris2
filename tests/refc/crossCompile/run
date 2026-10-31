@@ -5,7 +5,8 @@
 # to a log file so we can check for the expected flags without needing an
 # actual cross-compiler installed.
 
-LOG="$(pwd)/cc_calls.log"
+LOG=$(mktemp "${TMPDIR:-/tmp}/refc-cc-calls.XXXXXX")
+trap 'rm -f "$LOG"' EXIT HUP INT TERM
 WRAPPER="$(pwd)/cc_wrapper.sh"
 
 # Test 1: --directive target=<triple> produces --target=<triple> in CC args

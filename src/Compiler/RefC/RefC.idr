@@ -335,6 +335,18 @@ avarsToC owned (v::vars) =
           then v'::avarsToC (delete v owned) vars
           else "idris2_newReference(\{v'})"::avarsToC owned vars -- when v is borrowed
 
+-- External primitives mix transferred payloads with borrowed containers and
+-- ignored type/world arguments. Only transferred arguments need a retained
+-- reference when borrowed by the surrounding ANF body.
+externalArgsToC : Owned -> List Nat -> Nat -> List AVar -> List String
+externalArgsToC _ _ _ [] = []
+externalArgsToC owned consuming i (v :: vs) =
+    if elem i consuming
+       then let arg = if contains v owned then varName v
+                         else "idris2_newReference(" ++ varName v ++ ")"
+            in arg :: externalArgsToC (delete v owned) consuming (S i) vs
+       else varName v :: externalArgsToC owned consuming (S i) vs
+
 moveFromOwnedToBorrowed : Env -> SortedSet AVar -> Env
 moveFromOwnedToBorrowed env vars = { owned $= (`difference` vars) } env
 
@@ -465,6 +477,11 @@ addReuseConstructor reuseMap sc conName conArgs consts shouldDrop actualReuseCon
         emit EmptyFC $ "if (idris2_isUnique(" ++ sc ++ ")) {"
         increaseIndentation
         emit EmptyFC $ constr ++ " = (Value_Constructor*)" ++ sc ++ ";"
+        -- Fields have been extracted into owned locals. Detach all edges
+        -- before dropping unused fields: decref/finalizers may collect, and
+        -- a buffered shell must not expose stale or already-moved pointers.
+        emit EmptyFC $ "for (int reuse_i = 0; reuse_i < " ++ constr ++ "->total; ++reuse_i) " ++ constr ++ "->args[reuse_i] = NULL;"
+        removeVars (filter (\arg => elem arg shouldDrop) conArgs)
         decreaseIndentation
         emit EmptyFC "}"
         -- Otherwise, delete and duplicate constructor variables
@@ -548,7 +565,14 @@ mutual
 
     cStatementsFromANF (ACon fc n coninfo tag args) _ = do
         if coninfo == NIL || coninfo == NOTHING || coninfo == ZERO || coninfo == UNIT
-            then pure "(NULL /* \{show n} */)"
+            then do
+                -- Erased constructors have no payload storage. Drop their
+                -- last-owned computed arguments instead of leaking type
+                -- representations that would normally transfer to fields.
+                env <- get EnvTracker
+                let ignored = intersection env.owned (fromList args)
+                removeVars (map varName $ Prelude.toList ignored)
+                pure "(NULL /* \{show n} */)"
             else do
                 env <- get EnvTracker
                 let createNewConstructor = " = idris2_newConstructor("
@@ -601,14 +625,37 @@ mutual
                     "[refc] Warning: Unknown external primitive: " ++ cName p ++
                     ". A runtime crash stub will be emitted."
                 let msg = cStringQuoted ("[refc] Unknown primitive called at runtime: " ++ show p)
-                pure $ "idris2_crash(idris2_mkString((char*)" ++ msg ++ "))"
+                pure $ "idris2_crash((Value*)idris2_mkString((char*)" ++ msg ++ "))"
         case p of
             NS _ (UN (Basic pn)) =>
                 if elem pn prims
                    then do
                        let callName = if elem pn cfstructPrims then pn else cName p
                        emit fc $ "// call to external primitive " ++ callName
-                       pure $ "idris2_\{callName}("++ showSep ", " (map varName args) ++")"
+                       env <- get EnvTracker
+                       -- Keep this table in sync with prim.c/struct_support.c.
+                       -- Containers in read/write/get/set are borrowed there;
+                       -- payloads and registered finalizers are transferred.
+                       let consuming : List Nat = case pn of
+                             "prim__newIORef" => [1]
+                             "prim__writeIORef" => [2]
+                             "prim__newArray" => [1, 2]
+                             "prim__arraySet" => [3]
+                             "prim__onCollect" => [1, 2]
+                             "prim__onCollectAny" => [0, 1]
+                             "prim__getField" => [0, 3, 4]
+                             "prim__setField" => [0, 3, 4, 6]
+                             _ => []
+                       let indexed : List (Nat, AVar) = zipWith MkPair [0 .. length args `minus` 1] args
+                       let transferred : SortedSet AVar = fromList $
+                             map (\(_, v) => v) $ filter (\(i, _) => elem i consuming) indexed
+                       let shouldDrop = intersection env.owned $
+                             difference (fromList args) transferred
+                       let cargs = externalArgsToC env.owned consuming 0 args
+                       let result = "extPrim_" ++ !(getNextCounter)
+                       emit fc $ "Value *" ++ result ++ " = idris2_\{callName}(" ++ showSep ", " cargs ++ ");"
+                       removeVars (map varName $ Prelude.toList shouldDrop)
+                       pure result
                    else unknownPrim
             _ => unknownPrim
 
@@ -763,7 +810,7 @@ mutual
     -- Previously this returned NULL, which silently discarded the message and
     -- caused a null-pointer dereference instead of a clean abort.
     cStatementsFromANF (ACrash fc x) _ =
-        pure $ "idris2_crash(idris2_mkString((char*)\{cStringQuoted x}))"
+        pure $ "idris2_crash((Value*)idris2_mkString((char*)\{cStringQuoted x}))"
 
 addCommaToList : List String -> List String
 addCommaToList [] = []
@@ -1057,6 +1104,14 @@ emitOneCallback key args ret hasWorld = do
     let makerFn   = "idris2_make_cb_"     ++ key
     let isVoidRet = case ret of { CFUnit => True; CFWorld => True; _ => False }
     let retCType  = if isVoidRet then "void" else cTypeOfCFType ret
+    -- Scalar return slots copy their values; drop the temporary Idris box.
+    -- Backing strings/GC pointers require a separate lifetime contract.
+    let releaseResult = case ret of
+          CFString => False
+          CFGCPtr => False
+          CFStruct _ _ => False
+          CFUser _ _ => False
+          _ => True
     let indexedArgs = zipWith MkPair [0 .. length args `minus` 1] args
     let n = length args
     let fpArgsStr = if null args then "void" else showSep ", " (map cTypeOfCFType args)
@@ -1076,10 +1131,12 @@ emitOneCallback key args ret hasWorld = do
             emit EmptyFC $ "  Value *_v0 = idris2_apply_closure(idris2_newReference(_clo), NULL);"
             unless isVoidRet $
               emit EmptyFC $ "  *((" ++ retCType ++ "*)_ret) = " ++ extractResult ret "_v0" ++ ";"
-          else
+            when releaseResult $ emit EmptyFC "  idris2_removeReference(_v0);"
+          else do
+            emit EmptyFC "  Value *_v0 = idris2_apply_closure(idris2_newReference(_clo), NULL);"
             unless isVoidRet $
-              emit EmptyFC $ "  *((" ++ retCType ++ "*)_ret) = " ++ extractResult ret
-                "idris2_apply_closure(idris2_newReference(_clo), NULL)" ++ ";"
+              emit EmptyFC $ "  *((" ++ retCType ++ "*)_ret) = " ++ extractResult ret "_v0" ++ ";"
+            when releaseResult $ emit EmptyFC "  idris2_removeReference(_v0);"
       ((i0, t0) :: rest) => do
         emit EmptyFC $ "  Value *_v0 = idris2_apply_closure(idris2_newReference(_clo), "
                      ++ packFromPtr t0 0 ++ ");"
@@ -1094,9 +1151,11 @@ emitOneCallback key args ret hasWorld = do
             emit EmptyFC $ "  Value *_vw = idris2_apply_closure(" ++ lastV ++ ", NULL);"
             unless isVoidRet $
               emit EmptyFC $ "  *((" ++ retCType ++ "*)_ret) = " ++ extractResult ret "_vw" ++ ";"
-          else
+            when releaseResult $ emit EmptyFC "  idris2_removeReference(_vw);"
+          else do
             unless isVoidRet $
               emit EmptyFC $ "  *((" ++ retCType ++ "*)_ret) = " ++ extractResult ret lastV ++ ";"
+            when releaseResult $ emit EmptyFC $ "  idris2_removeReference(" ++ lastV ++ ");"
     emit EmptyFC "}"
 
     -- (2) Static libffi CIF for this signature (initialised once, then reused).
@@ -1323,7 +1382,7 @@ createCFunctions n (MkAForeign ccs fargs ret) = do
                            then UN $ Basic $ fctForeignName
                            else NS (mkNamespace lang) n
           if isStandardFFI
-             then case extLibOpts of
+             then case filter (/= "owned-string") extLibOpts of
                       [lib, header] => update HeaderFiles $ insert header
                       -- "C:funcname, header.h" — one field, treat as header if it ends in ".h"
                       [h] => when (isSuffixOf ".h" h) $ update HeaderFiles $ insert h
@@ -1339,6 +1398,16 @@ createCFunctions n (MkAForeign ccs fargs ret) = do
           emit EmptyFC "idris2_safepoint_poll();"
           emit EmptyFC $ " // ffi call to " ++ cName fctName
           let removeVarsArgList = removeVars ((\(_, varName, _) => varName) <$> typeVarNameArgList)
+          -- Only annotated malloc-owned strings transfer ownership. Ordinary
+          -- C strings (including static data) must never be blindly freed.
+          let emitReturn : CFType -> Core () = \ty => do
+                emit EmptyFC $ "Value *result = (Value*)" ++ packCFType ty "retVal" ++ ";"
+                case ty of
+                  CFString => when (lang == "RefC" && elem "owned-string" extLibOpts) $
+                                emit EmptyFC "free(retVal);"
+                  _ => pure ()
+                removeVarsArgList
+                emit EmptyFC "return result;"
           case ret of
               CFIORes CFUnit => do
                   emit EmptyFC $ cName fctName
@@ -1352,15 +1421,13 @@ createCFunctions n (MkAForeign ccs fargs ret) = do
                               ++ "("
                               ++ showSep ", " (map (\(_, vn, vt) => extractValue cLang vt vn) (discardLastArgument typeVarNameArgList))
                               ++ ");"
-                  removeVarsArgList
-                  emit EmptyFC $ "return (Value*)" ++ packCFType ret "retVal" ++ ";"
+                  emitReturn ret
               _ => do
                   emit EmptyFC $ cTypeOfCFType ret ++ " retVal = " ++ cName fctName
                               ++ "("
                               ++ showSep ", " (map (\(_, vn, vt) => extractValue cLang vt vn) typeVarNameArgList)
                               ++ ");"
-                  removeVarsArgList
-                  emit EmptyFC $ "return (Value*)" ++ packCFType ret "retVal" ++ ";"
+                  emitReturn ret
 
           decreaseIndentation
           emit EmptyFC "}"
@@ -1446,10 +1513,12 @@ footer = do
                         "idris2_setArgs(argc, argv);"
                         ""
           }
+          idris2_safepoint_register_mutator();
           idris2_register_all_structs();
           Value *mainExprVal = __mainExpression_0();
           idris2_trampoline(mainExprVal);
           idris2_collectCycles();
+          idris2_safepoint_unregister_mutator();
           return 0; // bye bye
       }
       """
@@ -1553,9 +1622,11 @@ compileExprInc c s outputDir tm outfile = do
               int main(int argc, char *argv[])
               {
                   idris2_setArgs(argc, argv);
+                  idris2_safepoint_register_mutator();
                   Value *mainExprVal = __mainExpression_0();
                   idris2_trampoline(mainExprVal);
                   idris2_collectCycles();
+                  idris2_safepoint_unregister_mutator();
                   return 0;
               }
               """

@@ -219,6 +219,7 @@ void idris2_removeReuseConstructor(Value_Constructor *constr) {
                                            memory_order_acq_rel);
   IDRIS2_REFC_VERIFY(old > 0, "refCounter underflow");
   if (old == 1) {
+    idris2_cc_remove_if_buffered((Value *)constr);
     IDRIS2_FREE(constr);
   }
 }

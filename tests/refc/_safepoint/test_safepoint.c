@@ -13,8 +13,9 @@
  *      deadlock or count drift.
  *
  * Build:
- *   cc -O2 -fsanitize=thread -I../../support/refc test_safepoint.c \
- *      ../../support/refc/safepoint.c -lpthread -o test_safepoint
+ *   cc -O2 -fsanitize=thread -I../../../support/refc test_safepoint.c \
+ *      ../../../support/refc/safepoint.c ../../../support/refc/refc_util.c \
+ *      -lpthread -o test_safepoint
  * Run:
  *   ./test_safepoint            # expect "PASS" and exit 0
  *
@@ -25,6 +26,7 @@
 
 #include "safepoint.h"
 #include <pthread.h>
+#include <signal.h>
 #include <stdatomic.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -41,6 +43,33 @@
  * after the cycles finish. */
 static atomic_int progress[WORKERS];
 static atomic_int stop = 0;
+static atomic_int diagnostic_cycle = 0;
+static atomic_int diagnostic_phase = 0;
+
+/* SIGUSR1 is diagnostic only: report the controller's last progress marker
+ * using lock-free atomic loads and write(), never a mutex or stdio in a
+ * signal handler. Phases: 1=request, 2=parked checks, 3=release, 4=progress,
+ * 5=late registration, 6=late join, 7=worker join, 8=complete. */
+#if ATOMIC_INT_LOCK_FREE == 2
+static void report_progress(int sig) {
+  (void)sig;
+  char buffer[96];
+  size_t used = 0;
+  const char *labels[] = {"safepoint diagnostic cycle=", " phase="};
+  int values[] = {atomic_load_explicit(&diagnostic_cycle, memory_order_relaxed),
+                  atomic_load_explicit(&diagnostic_phase, memory_order_relaxed)};
+  for (int field = 0; field < 2; field++) {
+    for (const char *p = labels[field]; *p; p++) buffer[used++] = *p;
+    char digits[16];
+    int n = 0;
+    unsigned value = (unsigned)values[field];
+    do { digits[n++] = (char)('0' + value % 10); value /= 10; } while (value);
+    while (n) buffer[used++] = digits[--n];
+  }
+  buffer[used++] = '\n';
+  (void)write(STDERR_FILENO, buffer, used);
+}
+#endif
 
 static void *worker(void *arg) {
   int id = (int)(intptr_t)arg;
@@ -53,12 +82,27 @@ static void *worker(void *arg) {
   return NULL;
 }
 
+static atomic_int late_attempting = 0;
+static atomic_int late_entered = 0;
+
+static void *late_worker(void *arg) {
+  (void)arg;
+  atomic_store(&late_attempting, 1);
+  idris2_safepoint_register_mutator();
+  atomic_store(&late_entered, 1);
+  idris2_safepoint_unregister_mutator();
+  return NULL;
+}
+
 static void fail(const char *msg) {
   fprintf(stderr, "FAIL: %s\n", msg);
   exit(1);
 }
 
 int main(void) {
+#if ATOMIC_INT_LOCK_FREE == 2
+  signal(SIGUSR1, report_progress);
+#endif
   /* Main thread is the controller and also a registered mutator
    * (auto-registered on first call).  After the workers spawn, total
    * registered = WORKERS + 1; the safepoint target is parked_count ==
@@ -84,6 +128,8 @@ int main(void) {
   /* The protocol cycle.  After each request, every worker should be
    * parked; after each release, they should make progress. */
   for (int c = 0; c < CYCLES; c++) {
+    atomic_store(&diagnostic_cycle, c);
+    atomic_store(&diagnostic_phase, 1);
     /* Snapshot progress so we can verify it advances between
      * request/release windows. */
     int before[WORKERS];
@@ -91,6 +137,7 @@ int main(void) {
       before[i] = atomic_load_explicit(&progress[i], memory_order_relaxed);
 
     idris2_request_safepoint();
+    atomic_store(&diagnostic_phase, 2);
     /* All other mutators must be parked. */
     int parked = idris2_safepoint_test_get_parked_count();
     int total = idris2_safepoint_test_get_mutator_count();
@@ -119,15 +166,19 @@ int main(void) {
       }
     }
 
+    atomic_store(&diagnostic_phase, 3);
     idris2_release_safepoint();
+    atomic_store(&diagnostic_phase, 4);
 
-    /* After release, each worker must eventually advance.  Spin briefly
-     * waiting for at least one tick from each. */
+    /* After release, each worker must eventually advance. Yield while
+     * waiting (up to roughly one second per worker); a tight CPU-spin bound
+     * can expire before the OS schedules an otherwise healthy worker. */
     for (int i = 0; i < WORKERS; i++) {
       for (int spins = 0; spins < 10000; spins++) {
         if (atomic_load_explicit(&progress[i], memory_order_relaxed) >
             before[i])
           break;
+        usleep(100);
         if (spins == 9999) {
           fprintf(stderr,
                   "cycle %d worker %d: no progress after release (was %d)\n", c,
@@ -138,6 +189,28 @@ int main(void) {
     }
   }
 
+  /* A thread created after collection begins must not enter the heap until
+   * release. It was not included in the collector's original mutator count. */
+  atomic_store(&diagnostic_phase, 5);
+  idris2_request_safepoint();
+  pthread_t late;
+  if (pthread_create(&late, NULL, late_worker, NULL) != 0)
+    fail("late pthread_create");
+  for (int spins = 0; !atomic_load(&late_attempting); spins++) {
+    if (spins == 9999) fail("late worker did not start");
+    usleep(100);
+  }
+  usleep(1000);
+  if (atomic_load(&late_entered))
+    fail("new mutator entered during collection");
+  if (idris2_safepoint_test_get_mutator_count() != WORKERS + 1)
+    fail("new mutator joined active collection");
+  idris2_release_safepoint();
+  atomic_store(&diagnostic_phase, 6);
+  pthread_join(late, NULL);
+  if (!atomic_load(&late_entered)) fail("late mutator did not resume");
+
+  atomic_store(&diagnostic_phase, 7);
   atomic_store_explicit(&stop, 1, memory_order_relaxed);
   for (int i = 0; i < WORKERS; i++) {
     pthread_join(threads[i], NULL);
@@ -151,6 +224,7 @@ int main(void) {
     fail("destructors did not decrement mutator_count");
   }
 
+  atomic_store(&diagnostic_phase, 8);
   printf("PASS (%d cycles x %d workers)\n", CYCLES, WORKERS);
   return 0;
 }

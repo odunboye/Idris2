@@ -20,6 +20,8 @@ $MAKE bootstrap-install IDRIS2_CG="$IDRIS2_CG" \
 
 # Now rebuild everything properly
 $MAKE clean-libs IDRIS2_BOOT="$BOOTSTRAP_PREFIX/bin/idris2"
-$MAKE all IDRIS2_BOOT="$BOOTSTRAP_PREFIX/bin/idris2" IDRIS2_CG="$IDRIS2_CG" \
+# CI may request only the libraries relevant to its backend gate. Default
+# bootstrapping still builds everything, including the papers library.
+$MAKE ${IDRIS2_BOOTSTRAP_TARGETS:-all} IDRIS2_BOOT="$BOOTSTRAP_PREFIX/bin/idris2" IDRIS2_CG="$IDRIS2_CG" \
     SCHEME="$SCHEME"
 echo 'bootstrap stage 2 complete'

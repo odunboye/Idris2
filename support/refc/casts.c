@@ -34,7 +34,7 @@ Value *idris2_cast_Int8_to_String(Value *input) {
 
   int l = snprintf(NULL, 0, "%" PRId8 "", x);
   Value_String *retVal = idris2_mkEmptyString(l + 1);
-  sprintf(retVal->str, "%" PRId8 "", x);
+  snprintf(retVal->str, (size_t)l + 1, "%" PRId8 "", x);
 
   return (Value *)retVal;
 }
@@ -55,7 +55,7 @@ Value *idris2_cast_Int16_to_String(Value *input) {
 
   int l = snprintf(NULL, 0, "%" PRId16 "", x);
   Value_String *retVal = idris2_mkEmptyString(l + 1);
-  sprintf(retVal->str, "%" PRId16 "", x);
+  snprintf(retVal->str, (size_t)l + 1, "%" PRId16 "", x);
 
   return (Value *)retVal;
 }
@@ -76,7 +76,7 @@ Value *idris2_cast_Int32_to_String(Value *input) {
 
   int l = snprintf(NULL, 0, "%" PRId32 "", x);
   Value_String *retVal = idris2_mkEmptyString(l + 1);
-  sprintf(retVal->str, "%" PRId32 "", x);
+  snprintf(retVal->str, (size_t)l + 1, "%" PRId32 "", x);
 
   return (Value *)retVal;
 }
@@ -96,7 +96,7 @@ Value *idris2_cast_Int64_to_String(Value *input) {
   int64_t from = idris2_vp_to_Int64(input);
   int l = snprintf(NULL, 0, "%" PRId64 "", from);
   Value_String *retVal = idris2_mkEmptyString(l + 1);
-  sprintf(retVal->str, "%" PRId64 "", from);
+  snprintf(retVal->str, (size_t)l + 1, "%" PRId64 "", from);
 
   return (Value *)retVal;
 }
@@ -123,7 +123,7 @@ Value *idris2_cast_Double_to_String(Value *input) {
 
   int l = snprintf(NULL, 0, "%f", x);
   Value_String *retVal = idris2_mkEmptyString(l + 1);
-  sprintf(retVal->str, "%f", x);
+  snprintf(retVal->str, (size_t)l + 1, "%f", x);
 
   return (Value *)retVal;
 }
@@ -145,21 +145,27 @@ Value *idris2_cast_Char_to_String(Value *input) {
   return (Value *)retVal;
 }
 
-/* Parse `s` as a signed decimal, clamp to [lo, hi], return 0 on garbage.
- * Replaces the former atoi() calls, which had UB on overflow and silently
- * returned 0 for unparseable input without any range check. */
-static int64_t idris2_parse_signed_clamped(const char *s, int64_t lo,
-                                           int64_t hi) {
-  char *end;
-  errno = 0;
-  long long v = strtoll(s, &end, 10);
-  if (end == s)
-    return 0;
-  if (errno == ERANGE || v < lo)
-    return lo;
-  if (v > hi)
-    return hi;
-  return (int64_t)v;
+/* Narrow integer casts wrap modulo 2^width, matching Idris primitive
+ * casts. Unsigned accumulation remains defined even for very long strings.
+ * Keep the existing 64-bit conversion policy separate. */
+static uint32_t idris2_parse_narrow_bits(const char *s) {
+  while (*s == ' ' || *s == '\t' || *s == '\n' ||
+         *s == '\r' || *s == '\f' || *s == '\v')
+    s++;
+  int negative = *s == '-';
+  if (*s == '-' || *s == '+')
+    s++;
+  uint32_t value = 0;
+  while (*s >= '0' && *s <= '9')
+    value = value * UINT32_C(10) + (uint32_t)(*s++ - '0');
+  return negative ? UINT32_C(0) - value : value;
+}
+
+static int64_t idris2_parse_narrow_signed(const char *s, unsigned width) {
+  uint32_t mask = UINT32_MAX >> (32 - width);
+  uint32_t value = idris2_parse_narrow_bits(s) & mask;
+  return value <= (mask >> 1) ? (int64_t)value
+                             : -1 - (int64_t)(mask - value);
 }
 
 static uint64_t idris2_parse_unsigned_clamped(const char *s, uint64_t hi) {
@@ -182,19 +188,19 @@ static uint64_t idris2_parse_unsigned_clamped(const char *s, uint64_t hi) {
 Value *idris2_cast_String_to_Bits8(Value *input) {
   Value_String *from = (Value_String *)input;
   return (Value *)idris2_mkBits8(
-      (uint8_t)idris2_parse_unsigned_clamped(from->str, UINT8_MAX));
+      (uint8_t)idris2_parse_narrow_bits(from->str));
 }
 
 Value *idris2_cast_String_to_Bits16(Value *input) {
   Value_String *from = (Value_String *)input;
   return (Value *)idris2_mkBits16(
-      (uint16_t)idris2_parse_unsigned_clamped(from->str, UINT16_MAX));
+      (uint16_t)idris2_parse_narrow_bits(from->str));
 }
 
 Value *idris2_cast_String_to_Bits32(Value *input) {
   Value_String *from = (Value_String *)input;
   return (Value *)idris2_mkBits32(
-      (uint32_t)idris2_parse_unsigned_clamped(from->str, UINT32_MAX));
+      (uint32_t)idris2_parse_narrow_bits(from->str));
 }
 
 Value *idris2_cast_String_to_Bits64(Value *input) {
@@ -206,19 +212,19 @@ Value *idris2_cast_String_to_Bits64(Value *input) {
 Value *idris2_cast_String_to_Int8(Value *input) {
   Value_String *from = (Value_String *)input;
   return (Value *)idris2_mkInt8(
-      (int8_t)idris2_parse_signed_clamped(from->str, INT8_MIN, INT8_MAX));
+      (int8_t)idris2_parse_narrow_signed(from->str, 8));
 }
 
 Value *idris2_cast_String_to_Int16(Value *input) {
   Value_String *from = (Value_String *)input;
   return (Value *)idris2_mkInt16(
-      (int16_t)idris2_parse_signed_clamped(from->str, INT16_MIN, INT16_MAX));
+      (int16_t)idris2_parse_narrow_signed(from->str, 16));
 }
 
 Value *idris2_cast_String_to_Int32(Value *input) {
   Value_String *from = (Value_String *)input;
   return (Value *)idris2_mkInt32(
-      (int32_t)idris2_parse_signed_clamped(from->str, INT32_MIN, INT32_MAX));
+      (int32_t)idris2_parse_narrow_signed(from->str, 32));
 }
 
 Value *idris2_cast_String_to_Int64(Value *input) {
@@ -259,7 +265,7 @@ Value *idris2_cast_Bits8_to_String(Value *input) {
 
   int l = snprintf(NULL, 0, "%" PRIu8 "", x);
   Value_String *retVal = idris2_mkEmptyString(l + 1);
-  sprintf(retVal->str, "%" PRIu8 "", x);
+  snprintf(retVal->str, (size_t)l + 1, "%" PRIu8 "", x);
 
   return (Value *)retVal;
 }
@@ -280,7 +286,7 @@ Value *idris2_cast_Bits16_to_String(Value *input) {
 
   int l = snprintf(NULL, 0, "%" PRIu16 "", x);
   Value_String *retVal = idris2_mkEmptyString(l + 1);
-  sprintf(retVal->str, "%" PRIu16 "", x);
+  snprintf(retVal->str, (size_t)l + 1, "%" PRIu16 "", x);
 
   return (Value *)retVal;
 }
@@ -301,7 +307,7 @@ Value *idris2_cast_Bits32_to_String(Value *input) {
 
   int l = snprintf(NULL, 0, "%" PRIu32 "", x);
   Value_String *retVal = idris2_mkEmptyString(l + 1);
-  sprintf(retVal->str, "%" PRIu32 "", x);
+  snprintf(retVal->str, (size_t)l + 1, "%" PRIu32 "", x);
 
   return (Value *)retVal;
 }
@@ -330,7 +336,7 @@ Value *idris2_cast_Bits64_to_String(Value *input) {
 
   int l = snprintf(NULL, 0, "%" PRIu64 "", x);
   Value_String *retVal = idris2_mkEmptyString(l + 1);
-  sprintf(retVal->str, "%" PRIu64 "", x);
+  snprintf(retVal->str, (size_t)l + 1, "%" PRIu64 "", x);
 
   return (Value *)retVal;
 }
@@ -476,14 +482,14 @@ Value *idris2_cast_Integer_to_String(Value *input) {
     int64_t v = IDRIS2_INT_FAST(from);
     int l = snprintf(NULL, 0, "%" PRId64 "", v);
     retVal->str = (char *)malloc(l + 1);
-    sprintf(retVal->str, "%" PRId64 "", v);
+    snprintf(retVal->str, (size_t)l + 1, "%" PRId64 "", v);
   } else {
     retVal->str = mpz_get_str(NULL, 10, IDRIS2_INT_MPZ(from));
   }
 #else
   int l = snprintf(NULL, 0, "%" PRId64 "", from->i);
   retVal->str = (char *)malloc(l + 1);
-  sprintf(retVal->str, "%" PRId64 "", from->i);
+  snprintf(retVal->str, (size_t)l + 1, "%" PRId64 "", from->i);
 #endif
   return (Value *)retVal;
 }

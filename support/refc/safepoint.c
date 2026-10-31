@@ -43,6 +43,10 @@
 
 atomic_int idris2_safepoint_requested = 0;
 
+/* The collector may invoke Idris finalizers whose function-entry polls
+ * must not park the very thread responsible for releasing this safepoint. */
+static _Thread_local int sp_is_collector = 0;
+
 static int mutator_count = 0;
 static int poll_parked_count = 0;
 static int blocking_parked_count = 0;
@@ -75,11 +79,15 @@ static void sp_init(void) {
 static void sp_ensure_registered(void) {
   pthread_once(&sp_once, sp_init);
   if (pthread_getspecific(sp_registered_key) == NULL) {
-    /* Set the per-thread flag *before* incrementing the count so the
-     * destructor's count-check sees the right state if we somehow
-     * re-enter this path. */
-    pthread_setspecific(sp_registered_key, (void *)1);
     pthread_mutex_lock(&sp_lock);
+    /* A collector may already have counted all existing mutators and
+     * entered the heap. A new thread must not join mid-collection. Its
+     * transferred closure reference keeps the pending work externally live
+     * until registration completes. */
+    while (atomic_load_explicit(&idris2_safepoint_requested,
+                                memory_order_acquire) != 0)
+      pthread_cond_wait(&sp_cv, &sp_lock);
+    pthread_setspecific(sp_registered_key, (void *)1);
     mutator_count++;
     pthread_mutex_unlock(&sp_lock);
   }
@@ -116,6 +124,8 @@ void idris2_safepoint_unregister_mutator(void) {
  * race where it was cleared between the poll's load and the lock
  * acquisition. */
 void idris2_safepoint_park(void) {
+  if (sp_is_collector)
+    return;
   sp_ensure_registered();
   pthread_mutex_lock(&sp_lock);
   /* Re-check under the lock — the request may have been released
@@ -170,6 +180,7 @@ void idris2_safepoint_unpark_after_blocking(void) {
  * poll_parked_count + blocking_parked_count >= mutator_count - 1. */
 void idris2_request_safepoint(void) {
   sp_ensure_registered();
+  sp_is_collector = 1;
   pthread_mutex_lock(&sp_lock);
   atomic_store_explicit(&idris2_safepoint_requested, 1, memory_order_release);
   pthread_cond_broadcast(&sp_cv);
@@ -180,6 +191,7 @@ void idris2_request_safepoint(void) {
 }
 
 void idris2_release_safepoint(void) {
+  sp_is_collector = 0;
   pthread_mutex_lock(&sp_lock);
   atomic_store_explicit(&idris2_safepoint_requested, 0, memory_order_release);
   pthread_cond_broadcast(&sp_cv);

@@ -38,7 +38,8 @@ prim__idrnet_fdopen : Int -> String -> PrimIO AnyPtr
 export
 prim__idrnet_sockaddr_family : (sockaddr : AnyPtr) -> PrimIO Int
 
-%foreign "C:idrnet_sockaddr_ipv4, libidris2_support, idris_net.h"
+%foreign "RefC:idrnet_sockaddr_ipv4,libidris2_support,idris_net.h,owned-string"
+         "C:idrnet_sockaddr_ipv4, libidris2_support, idris_net.h"
 export
 prim__idrnet_sockaddr_ipv4 : (sockaddr : AnyPtr) -> PrimIO String
 

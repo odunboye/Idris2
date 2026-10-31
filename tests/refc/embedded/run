@@ -40,6 +40,8 @@ BASE_FLAGS="-std=c11 -I${REFC_SRC} ${GMP_CFLAGS} -Wall -Wextra -Werror -c -o /de
 compile_all() {
     local extra_flags="$1"
     for src in $SRCS; do
+        # Match support/refc/Makefile: benchmarks are not runtime sources.
+        case "$src" in */bench_*.c) continue ;; esac
         if ! ${CC_CMD} ${BASE_FLAGS} ${extra_flags} "${src}" 2>&1; then
             return 1
         fi

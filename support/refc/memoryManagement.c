@@ -1,3 +1,7 @@
+/* Expose the POSIX recursive-mutex API in strict C11 builds on glibc. */
+#if defined(__linux__) && !defined(_POSIX_C_SOURCE)
+#define _POSIX_C_SOURCE 200809L
+#endif
 #include <stdbool.h>
 
 #include "_datatypes.h"
@@ -161,7 +165,7 @@ Value *idris2_mkIntegerLiteral(char *i) {
 Value *idris2_mkIntegerFast(int64_t v) {
   Value_Integer *retVal = IDRIS2_NEW_VALUE(Value_Integer);
   retVal->header.tag = INTEGER_TAG;
-  retVal->header.reserved = 1; /* small/fast path */
+  retVal->header.reserved = IDRIS2_INT_SMALL_BIT; /* small/fast path */
   IDRIS2_INT_FAST(retVal) = v;
   return (Value *)retVal;
 }
@@ -246,7 +250,8 @@ Value *idris2_newReference(Value *source) {
 // Bacon-Rajan trial-deletion cycle collector
 // ============================================================
 //
-// The `reserved` byte in Value_header is repurposed for cycle-collector state:
+// The low bits of Value_header.reserved hold cycle-collector state; preserve
+// the other bits (including the Integer representation flag in bit 7):
 //   bits 0-1: colour  (BLACK=0, GREY=1, WHITE=2, PURPLE=3)
 //   bit  2:   buffered (object is in cc_roots[])
 //
@@ -633,7 +638,7 @@ static void scan(Value *v) {
 // ---- Phase 3: CollectWhite ---------------------------------------------
 
 // Free non-Value internal resources of v, then free(v) itself.
-// Children have already been freed by the collectWhite recursion.
+// Child Values are reclaimed separately after the discovery traversal.
 static void freeValueDirect(Value *v) {
   switch (v->header.tag) {
   case INTEGER_TAG:
@@ -685,55 +690,60 @@ static void freeValueDirect(Value *v) {
   IDRIS2_FREE(v);
 }
 
-static void collectWhite(Value *v) {
+typedef struct {
+  Value **items;
+  size_t len;
+  size_t cap;
+} WhiteList;
+
+/* Discover first, reclaim later. A shared child or a back-edge can revisit a
+ * node after its first DFS visit; freeing during DFS dereferenced freed headers. */
+static void collectWhite(Value *v, WhiteList *white) {
   if (!v || idris2_vp_is_unboxed(v))
     return;
   if (CC_GET_COLOUR(v) != CC_WHITE || CC_GET_BUFFERED(v))
     return;
   CC_SET_COLOUR(v, CC_BLACK); // prevent re-entry
 
-  // For GC_POINTER, invoke the finalizer before children are freed.
-  if (v->header.tag == GC_POINTER_TAG) {
-    Value_GCPointer *gcp = (Value_GCPointer *)v;
-    Value *c1 =
-        idris2_apply_closure((Value *)gcp->onCollectFct, (Value *)gcp->p);
-    Value *fin_result = idris2_apply_closure(c1, NULL);
-    idris2_removeReference(fin_result);
+  if (white->len == white->cap) {
+    white->cap = white->cap ? white->cap * 2 : 64;
+    white->items = IDRIS2_REALLOC(white->items, white->cap * sizeof(Value *));
+    IDRIS2_REFC_VERIFY(white->items, "white-list realloc failed");
   }
+  white->items[white->len++] = v;
 
   switch (v->header.tag) {
   case CLOSURE_TAG: {
     Value_Closure *cl = (Value_Closure *)v;
     for (int i = 0; i < cl->filled; i++)
-      collectWhite(cl->args[i]);
+      collectWhite(cl->args[i], white);
     break;
   }
   case CONSTRUCTOR_TAG: {
     Value_Constructor *co = (Value_Constructor *)v;
     for (int i = 0; i < co->total; i++)
-      collectWhite(co->args[i]);
+      collectWhite(co->args[i], white);
     break;
   }
   case IOREF_TAG:
-    collectWhite(atomic_load_explicit(&((Value_IORef *)v)->v, memory_order_relaxed));
+    collectWhite(atomic_load_explicit(&((Value_IORef *)v)->v, memory_order_relaxed), white);
     break;
   case ARRAY_TAG: {
     Value_Array *a = (Value_Array *)v;
     for (int i = 0; i < a->capacity; i++)
-      collectWhite(atomic_load_explicit(&a->arr[i], memory_order_relaxed));
+      collectWhite(atomic_load_explicit(&a->arr[i], memory_order_relaxed), white);
     break;
   }
   case GC_POINTER_TAG: {
     Value_GCPointer *gcp = (Value_GCPointer *)v;
-    collectWhite((Value *)gcp->p);
-    collectWhite((Value *)gcp->onCollectFct);
+    collectWhite((Value *)gcp->p, white);
+    collectWhite((Value *)gcp->onCollectFct, white);
     break;
   }
   default:
     break;
   }
 
-  freeValueDirect(v);
 }
 
 // ---- cc_roots bookkeeping helpers -------------------------------------
@@ -793,6 +803,9 @@ void idris2_collectCycles(void) {
     return;
   }
 
+  bool finalized;
+  do {
+  finalized = false;
   // Phase 1 (MarkRoots + MarkGrey):
   //   - PURPLE roots: begin trial deletion via markGrey.
   //   - GREY roots: already visited by markGrey() as a child of another root
@@ -829,12 +842,64 @@ void idris2_collectCycles(void) {
   cc_roots_len = 0;
   cc_roots_cap = 0;
 
-  for (size_t i = 0; i < old_len; i++) {
-    Value *v = old_roots[i];
-    CC_CLR_BUFFERED(v); // must clear before collectWhite checks it
-    collectWhite(v);
-  }
+  WhiteList white = {0};
+  for (size_t i = 0; i < old_len; i++)
+    CC_CLR_BUFFERED(old_roots[i]);
+  for (size_t i = 0; i < old_len; i++)
+    collectWhite(old_roots[i], &white);
   IDRIS2_FREE(old_roots);
+
+  bool has_finalizers = false;
+  for (size_t i = 0; i < white.len; i++) {
+    Value *v = white.items[i];
+    if (v->header.tag == GC_POINTER_TAG &&
+        ((Value_GCPointer *)v)->onCollectFct != NULL)
+      has_finalizers = true;
+  }
+
+  if (has_finalizers) {
+    /* Callbacks execute normal Idris code, not trial-deleted (rc==0) objects.
+     * Discovery marked every candidate BLACK. scanBlack therefore restores
+     * each node's outgoing edges exactly once without recursive revisits.
+     * Pin EVERY candidate so callback releases cannot invalidate this list.
+     * This also allows a callback to resurrect an object in a live IORef. */
+    for (size_t i = 0; i < white.len; i++)
+      scanBlack(white.items[i]);
+    for (size_t i = 0; i < white.len; i++)
+      idris2_newReference(white.items[i]);
+    /* User finalizers may block, fork or join. Once normal counts are
+     * restored and candidates pinned, resume mutators while callbacks run.
+     * The collector election remains held, preventing another trial pass. */
+    idris2_release_safepoint();
+    for (size_t i = 0; i < white.len; i++) {
+      Value *v = white.items[i];
+      if (v->header.tag == GC_POINTER_TAG) {
+        Value_GCPointer *gcp = (Value_GCPointer *)v;
+        Value *finalizer = (Value *)gcp->onCollectFct;
+        if (finalizer) {
+          /* Detach before invocation: resurrection or re-entry must not
+           * run this finalizer a second time. Transfer the closure, but
+           * borrow the still-owned pointer wrapper for the callback. */
+          gcp->onCollectFct = NULL;
+          Value *c1 = idris2_apply_closure(
+              finalizer, idris2_newReference((Value *)gcp->p));
+          Value *result = idris2_apply_closure(c1, NULL);
+          idris2_removeReference(result);
+          finalized = true;
+        }
+      }
+    }
+    for (size_t i = 0; i < white.len; i++)
+      idris2_removeReference(white.items[i]);
+    idris2_request_safepoint();
+    /* Unpinning buffers remaining cycles. Re-scan them with their actual
+     * post-callback references; never blindly free a resurrected graph. */
+  } else {
+    for (size_t i = 0; i < white.len; i++)
+      freeValueDirect(white.items[i]);
+  }
+  IDRIS2_FREE(white.items);
+  } while (finalized && cc_roots_len != 0);
   idris2_in_collect = 0;
   idris2_release_safepoint();
 #ifndef IDRIS2_NO_THREADS
@@ -1030,11 +1095,18 @@ void idris2_removeReference(Value *elem) {
 
     case GC_POINTER_TAG: {
       Value_GCPointer *vPtr = (Value_GCPointer *)elem;
-      Value *closure1 =
-          idris2_apply_closure((Value *)vPtr->onCollectFct, (Value *)vPtr->p);
-      Value *fin_result = idris2_apply_closure(closure1, NULL);
-      idris2_removeReference(fin_result);
-      idris2_removeReference((Value *)vPtr->p);
+      if (vPtr->onCollectFct) {
+        Value *closure1 =
+            idris2_apply_closure((Value *)vPtr->onCollectFct, (Value *)vPtr->p);
+        Value *fin_result = idris2_apply_closure(closure1, NULL);
+        idris2_removeReference(fin_result);
+      } else {
+        /* A cyclic finalizer already ran and detached its closure. */
+        idris2_removeReference((Value *)vPtr->p);
+      }
+      /* apply_closure transfers both the finalizer and pointer references
+       * to the call. The finalizer has already consumed the pointer wrapper;
+       * releasing it here again is a use-after-free. */
       break;
     }
 
@@ -1133,7 +1205,7 @@ static void idris2_init_predefined_integers(void) {
     idris2_predefined_Integer[i].header.tag = INTEGER_TAG;
 #ifndef IDRIS2_NO_GMP
     /* Use the fast path for predefined integers — no GMP allocation. */
-    idris2_predefined_Integer[i].header.reserved = 1;
+    idris2_predefined_Integer[i].header.reserved = IDRIS2_INT_SMALL_BIT;
     IDRIS2_INT_FAST(&idris2_predefined_Integer[i]) = (int64_t)i;
 #else
     idris2_predefined_Integer[i].header.reserved = 0;

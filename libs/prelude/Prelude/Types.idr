@@ -720,7 +720,7 @@ Ord a => Ord (SnocList a) where
 -- If you need to concatenate strings at compile time, use Prelude.concat.
 %foreign
   "scheme:string-concat"
-  "RefC:fastConcat"
+  "RefC:fastConcat,owned-string"
   "javascript:lambda:(xs)=>__prim_idris2js_array(xs).join('')"
 export
 fastConcat : List String -> String
@@ -852,7 +852,7 @@ pack (x :: xs) = strCons x (pack xs)
 
 %foreign
     "scheme:string-pack"
-    "RefC:fastPack"
+    "RefC:fastPack,owned-string"
     "javascript:lambda:(xs)=>__prim_idris2js_array(xs).join('')"
 export
 fastPack : List Char -> String
