@@ -1,0 +1,7 @@
+. ../../../testutils.sh
+
+check ExplicitLevels.idr
+check BareType.idr
+check RigidLevel.idr
+check UniverseEquality.idr
+check InferredLevel.idr

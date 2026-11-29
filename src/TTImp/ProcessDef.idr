@@ -421,7 +421,7 @@ checkClause {vars} mult vis totreq hashit n opts nest env (PatClause fc lhs_in r
 
          rhstm <- logTime 3 ("Check RHS " ++ show fc) $
                     wrapErrorC opts (InRHS fc !(getFullName (Resolved n))) $
-                       checkTermSub n rhsMode opts nest' env' env sub' rhs (gnf env' lhsty')
+                       checkTermSub n rhsMode (RetainUniverses :: opts) nest' env' env sub' rhs (gnf env' lhsty')
          clearHoleLHS
 
          logTerm "declare.def.clause" 3 "RHS term" rhstm
@@ -915,9 +915,18 @@ processDef opts nest env fc n_in cs_in
          -- and use this requirement when processing `with` blocks
          log "declare.def" 5 $ "Traversing clauses of " ++ show n ++ " with mult " ++ show mult
          let treq = fromMaybe !getDefaultTotalityOption (findSetTotal (flags gdef))
-         cs <- withTotality treq $
-               traverse (checkClause mult (collapseDefault $ visibility gdef) treq
-                                     hashit nidx opts nest env) cs_in
+         cs <- catch
+                 (withTotality treq $
+                    traverse (checkClause mult (collapseDefault $ visibility gdef) treq
+                                          hashit nidx opts nest env) cs_in)
+                 (\err => do
+                    ignore $ addDef (Resolved nidx) ({ flags $= filter (/= ForwardDecl) } gdef)
+                    throw err)
+
+         defs <- get Ctxt
+         checked <- map (fromMaybe gdef) (lookupCtxtExact (Resolved nidx) (gamma defs))
+         unless (isNil (univRequirements checked) && isNil (univCalls checked)) $
+           addHash (show n ++ show (univRequirements checked, univCalls checked))
 
          let pats = map toPats (rights cs)
 
@@ -942,7 +951,7 @@ processDef opts nest env fc n_in cs_in
          ignore $ addDef (Resolved nidx)
                   ({ definition := PMDef pi cargs tree_ct tree_ct pats
                    , flags := filter (/= ForwardDecl) gdef.flags
-                   } gdef)
+                   } checked)
 
          when (collapseDefault (visibility gdef) == Public) $
              do let rmetas = getMetas tree_ct

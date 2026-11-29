@@ -359,6 +359,8 @@ newDef fc n rig vars ty vis def
         , sizeChange = []
         , schemeExpr = Nothing
         , univParams = []
+        , univRequirements = []
+        , univCalls = []
         }
 
 -- Rewrite rules, applied after type checking, for runtime code only
@@ -1444,6 +1446,8 @@ addBuiltin n ty tot op
          , sizeChange = []
          , schemeExpr = Nothing
          , univParams = []
+         , univRequirements = []
+         , univCalls = []
          }
 
 export

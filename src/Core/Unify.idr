@@ -1270,18 +1270,20 @@ mutual
 
   export
   Unify NF where
-    -- Universe level unification: Type ul ≡ Type ur
-    -- Normalise both levels first (reduces UMax), then:
-    --   • known comparable  → accept or reject immediately
-    --   • UVars involved    → record constraint for the post-hoc solver
+    -- At the boundary between an inferred and an expected type, allow
+    -- cumulativity. Under a constructor (including Equal), compare levels
+    -- in both directions so distinct universes cannot be equated by Refl.
     unifyD _ _ mode loc env (NType _ ul) (NType _ ur)
-        = let ul' = normaliseLevel ul
-              ur' = normaliseLevel ur
-          in case leqUnivLevel ul' ur' of
-               Just True  => pure success
-               Just False => convertError loc env (NType EmptyFC ul') (NType EmptyFC ur')
-               Nothing    => do addUnivConstraint ul' ur'
-                                pure success
+        = do let l = normaliseLevel ul
+             let r = normaliseLevel ur
+             let checkLevel : UnivLevel -> UnivLevel -> Core ()
+                 checkLevel x y = case leqUnivLevel x y of
+                   Just True => pure ()
+                   Just False => convertError loc env (NType EmptyFC l) (NType EmptyFC r)
+                   Nothing => addUnivConstraint x y
+             checkLevel l r
+             unless (atTop mode) (checkLevel r l)
+             pure success
 
     unifyD _ _ mode loc env (NBind xfc x bx scx) (NBind yfc y by scy)
         = unifyBothBinders mode loc env xfc x bx scx yfc y by scy
@@ -1584,28 +1586,33 @@ solveConstraintsAfter start umode smode
 
 -- Solve accumulated universe level constraints.
 -- Returns the solved assignment so callers can back-substitute into terms.
--- Clears univConstraints on success; throws UniverseInconsistency on failure.
+-- Consume the constraints even on failure so the next declaration starts clean.
 export
 solveUnivConstraints : {auto c : Ref Ctxt Defs} ->
                        {auto u : Ref UST UState} ->
-                       FC -> Core UnivAssignment
+                       FC -> Core (UnivAssignment, List (UnivLevel, UnivLevel), List UnivCall)
 solveUnivConstraints fc
     = do ust <- get UST
-         let cs = univConstraints ust
-         if isNil cs
-           then pure empty
-           else
-             let result = solveUniverse cs in
-             case result of
-               Left (CyclicUniverse _) =>
-                 throw (UniverseInconsistency fc UZero UZero
-                          "cyclic universe level constraints")
-               Left (UnsatisfiedUniverse (l, r) _) =>
-                 throw (UniverseInconsistency fc l r
-                          "unsatisfiable constraint")
-               Right asgn =>
-                 do update UST { univConstraints := [] }
-                    pure asgn
+         update UST { univConstraints := [], univArguments := [], univCalls := [] }
+         supplied <- traverse suppliedLevel (univArguments ust)
+         let cs = concat supplied ++ univConstraints ust
+         case solveUniverse cs of
+           Left (CyclicUniverse _) =>
+             throw (UniverseInconsistency fc UZero UZero
+                      "cyclic universe level constraints")
+           Left (UnsatisfiedUniverse (l, r) _) =>
+             throw (UniverseInconsistency fc l r "unsatisfiable constraint")
+           Right asgn => do
+             traverse_ (\(level, _, fill) => fill (evalLevel asgn level))
+                       (univArguments ust)
+             pure (asgn, cs, univCalls ust)
+  where
+    suppliedLevel : (UnivLevel, Core (Maybe UnivLevel), Nat -> Core ()) ->
+                    Core (List (UnivLevel, UnivLevel))
+    suppliedLevel (level, readLevel, _)
+        = case !readLevel of
+               Just value => pure [(level, value), (value, level)]
+               Nothing => pure []
 
 -- Replace any 'BySearch' with 'Hole', so that we don't keep searching
 -- fruitlessly while elaborating the rest of a source file

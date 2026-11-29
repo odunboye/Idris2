@@ -46,6 +46,7 @@ data ElabOpt
   | InCase
   | InPartialEval
   | InTrans
+  | RetainUniverses
 
 public export
 Eq ElabOpt where
@@ -53,6 +54,7 @@ Eq ElabOpt where
   InCase == InCase = True
   InPartialEval == InPartialEval = True
   InTrans == InTrans = True
+  RetainUniverses == RetainUniverses = True
   _ == _ = False
 
 -- Descriptions of implicit name bindings. They're either just the name,
@@ -771,6 +773,25 @@ convert : {vars : _} ->
           Core UnifyResult
 convert = convertWithLazy False
 
+-- A term which unfolds to a universe is itself one level higher.
+-- Keep that relationship even when the type of the original reference
+-- was instantiated with fresh universe metavariables.
+checkUniverseValue : {vars : _} ->
+                     {auto c : Ref Ctxt Defs} -> {auto u : Ref UST UState} ->
+                     Env Term vars -> Term vars -> Glued vars -> Glued vars -> Core ()
+checkUniverseValue _ (TType {}) _ _ = pure ()
+checkUniverseValue env tm got exp
+    = case !(getNF exp) of
+           NType _ upper =>
+             case !(getNF got) of
+                  NType {} => do
+                    defs <- get Ctxt
+                    case !(nf defs env tm) of
+                         NType _ level => addUnivConstraint (USucc level) upper
+                         _ => pure ()
+                  _ => pure ()
+           _ => pure ()
+
 -- Check whether the type we got for the given type matches the expected
 -- type.
 -- Returns the term and its type.
@@ -786,6 +807,7 @@ checkExp : {vars : _} ->
            Core (Term vars, Glued vars)
 checkExp rig elabinfo env fc tm got (Just exp)
     = do vs <- convertWithLazy True fc elabinfo env got exp
+         checkUniverseValue env tm got exp
          case (constraints vs) of
               [] => case addLazy vs of
                          NoLazy => do logTerm "elab" 5 "Solved" tm

@@ -67,8 +67,9 @@ Finally, `pack` also makes it easy to download, and keep updated version of, [id
 
 ## Things still missing
 
-+ Cumulativity (currently `Type : Type`. Bear that in mind when you think
-  you've proved something)
++ General universe inference is still incomplete for symbolic constraints
+  involving explicit `Level` binders and polymorphic recursion. Inferred
+  requirements on function types are carried through imports.
 + `rewrite` doesn't yet work on dependent types
 
 ## Contributions wanted

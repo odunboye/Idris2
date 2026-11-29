@@ -354,6 +354,8 @@ record GlobalDef where
   schemeExpr : Maybe (SchemeMode, SchemeObj Write)
   univParams : List Name -- universe level parameters (UVar names) for
                          -- universe-polymorphic definitions
+  univRequirements : List (UnivLevel, UnivLevel)
+  univCalls : List UnivCall
 
 export
 getDefNameType : GlobalDef -> NameType

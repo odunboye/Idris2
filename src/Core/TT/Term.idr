@@ -108,6 +108,12 @@ data UnivLevel : Type where
   ||| The ground level:  0
   UZero : UnivLevel
 
+-- A reference checked before its definition was available. The mapping
+-- connects the callee's declared parameters to the levels at this call.
+public export
+UnivCall : Type
+UnivCall = (Name, List (Name, UnivLevel))
+
 %name UnivLevel ul
 
 public export

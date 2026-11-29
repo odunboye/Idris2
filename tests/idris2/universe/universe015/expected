@@ -1,0 +1,99 @@
+1/1: Building SameModule (SameModule.idr)
+Warning: SameModule.bad was declared but never defined.
+
+SameModule:18:1--18:13
+ 14 |
+ 15 | large : Type 2
+ 16 | large = late (Type 1)
+ 17 |
+ 18 | bad : Type 1
+      ^^^^^^^^^^^^
+
+Warning: SameModule.badLate was declared but never defined.
+
+SameModule:21:1--21:17
+ 17 |
+ 18 | bad : Type 1
+ 19 | bad = liftType (Type 1)
+ 20 |
+ 21 | badLate : Type 1
+      ^^^^^^^^^^^^^^^^
+
+Error: While processing right hand side of bad. Universe level error: SameModule.{u:1} is not <= (0+1)
+  unsatisfiable constraint
+
+SameModule:19:7--19:24
+ 15 | large : Type 2
+ 16 | large = late (Type 1)
+ 17 |
+ 18 | bad : Type 1
+ 19 | bad = liftType (Type 1)
+            ^^^^^^^^^^^^^^^^^
+
+Error: While processing right hand side of badLate. Universe level error: SameModule.{u:2} is not <= (0+1)
+  unsatisfiable constraint
+
+SameModule:22:11--22:24
+ 18 | bad : Type 1
+ 19 | bad = liftType (Type 1)
+ 20 |
+ 21 | badLate : Type 1
+ 22 | badLate = late (Type 1)
+                ^^^^^^^^^^^^^
+
+1/1: Building UniverseSource (UniverseSource.idr)
+2/2: Building Imported (Imported.idr)
+Warning: Imported.badForward was declared but never defined.
+
+Imported:20:1--20:20
+ 16 |
+ 17 | badImport : Type 1
+ 18 | badImport = liftType (Type 1)
+ 19 |
+ 20 | badForward : Type 1
+      ^^^^^^^^^^^^^^^^^^^
+
+Warning: Imported.badImport was declared but never defined.
+
+Imported:17:1--17:19
+ 13 |
+ 14 | large : Type 2
+ 15 | large = forward (Type 1)
+ 16 |
+ 17 | badImport : Type 1
+      ^^^^^^^^^^^^^^^^^^
+
+Error: While processing right hand side of badImport. Universe level error: Imported.{u:1} is not <= (0+1)
+  unsatisfiable constraint
+
+Imported:18:13--18:30
+ 14 | large : Type 2
+ 15 | large = forward (Type 1)
+ 16 |
+ 17 | badImport : Type 1
+ 18 | badImport = liftType (Type 1)
+                  ^^^^^^^^^^^^^^^^^
+
+Error: While processing right hand side of badForward. Universe level error: Imported.{u:2} is not <= (0+1)
+  unsatisfiable constraint
+
+Imported:21:14--21:30
+ 17 | badImport : Type 1
+ 18 | badImport = liftType (Type 1)
+ 19 |
+ 20 | badForward : Type 1
+ 21 | badForward = forward (Type 1)
+                   ^^^^^^^^^^^^^^^^
+
+1/1: Building EarlyCall (EarlyCall.idr)
+Error: While processing right hand side of early. Universe level error: EarlyCall.{u:1} is not <= (0+1)
+  unsatisfiable constraint
+
+EarlyCall:5:1--5:15
+ 1 | module EarlyCall
+ 2 |
+ 3 | liftType : (a : Type) -> Type
+ 4 |
+ 5 | early : Type 1
+     ^^^^^^^^^^^^^^
+

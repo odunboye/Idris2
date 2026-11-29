@@ -590,17 +590,13 @@ mutual
     convGen q i defs env (NErased {}) _ = pure True
     convGen q i defs env _ (NErased {}) = pure True
     convGen q i defs env (NType _ ul) (NType _ ur)
-        = -- Cumulativity: Type ul is a subtype of Type ur when ul ≤ ur.
-          -- Normalise both sides first so UMax UZero (USucc UZero) = USucc UZero etc.
-          -- When UVars are involved we return True optimistically; the Unify NF
-          -- instance records the constraint for the post-hoc solver.
-          -- NOTE: this is sound because every site that matters for
-          -- universe consistency also goes through unification, which
-          -- adds the proper constraint.  Conversion is only used as a
-          -- fast-path shortcut.
-          case leqUnivLevel (normaliseLevel ul) (normaliseLevel ur) of
-            Just b  => pure b
-            Nothing => pure True
+        = -- Conversion is definitional equality. Cumulativity is a
+          -- directed check between a term's type and its expected type.
+          let l = normaliseLevel ul
+              r = normaliseLevel ur in
+          -- Some callers compare declarations before their inferred
+          -- levels have been solved. Only reject known inequalities here.
+          pure (leqUnivLevel l r /= Just False && leqUnivLevel r l /= Just False)
     -- Last resort: apply %rewrite transforms to both sides, re-normalise,
     -- and retry. The eqTerm guard prevents looping when no transform fires.
     convGen q i defs env x y

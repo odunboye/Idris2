@@ -100,6 +100,10 @@ record UState where
   univConstraints : List (UnivLevel, UnivLevel) -- universe level ≤ constraints
                       -- Each pair (l, r) means l ≤ r. Accumulated during
                       -- elaboration; solved at the end of each declaration.
+  univCalls : List UnivCall
+  univArguments : List (UnivLevel, Core (Maybe UnivLevel), Nat -> Core ())
+                      -- Universe metavariable, read any solution from term
+                      -- unification, then fill the erased argument.
   nextName : Int
   nextConstraint : Int
   delayedElab : List (DelayReason, Int, NameMap (), Core ClosedTerm)
@@ -122,6 +126,8 @@ initUState = MkUState
   , polyConstraints = []
   , dotConstraints = []
   , univConstraints = []
+  , univArguments = []
+  , univCalls = []
   , nextName = 0
   , nextConstraint = 0
   , delayedElab = []

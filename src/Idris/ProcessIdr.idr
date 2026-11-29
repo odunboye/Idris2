@@ -23,6 +23,7 @@ import Core.Unify
 
 import Parser.Unlit
 
+import TTImp.Elab.App
 import TTImp.Elab.Check
 import TTImp.ProcessDecls
 import TTImp.ProcessDecls.Totality
@@ -510,7 +511,10 @@ processMod sourceFileName ttcFileName msg sourcecode origin
                     checkNeverDefined
                 totErrs <- logTime 3 ("Totality check overall")
                             getTotalityErrors
-                let errs = errs ++ totErrs
+                univErrs <- if isNil errs
+                               then validateUniverseCalls
+                               else pure []
+                let errs = errs ++ totErrs ++ univErrs
 --                 coreLift $ gc
 
                 when (isNil errs) $
