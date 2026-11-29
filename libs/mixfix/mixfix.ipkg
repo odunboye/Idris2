@@ -1,9 +1,0 @@
-package mixfix
-version = 0.1.0
-authors = "Idris2 Mixfix Library"
-license = "MIT"
-
-sourcedir = "src"
-modules = Language.Mixfix
-main = Main
-executable = "mixfix-preprocess"
