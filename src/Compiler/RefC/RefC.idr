@@ -106,6 +106,11 @@ where
        = if c < chr 32
             then (("\\x" ++ leftPad '0' 2 (asHex (cast c))) ++ "\"\"" ++)
             else if c < chr 127 then strCons c
+            -- C forbids universal character names below U+00A0. DEL is one
+            -- UTF-8 byte; C1 controls are C2 followed by the codepoint byte.
+            -- Close the literal to prevent following hex digits being absorbed.
+            else if c == chr 127 then ("\\x7f\"\"" ++)
+            else if c < chr 160 then (("\\xc2\\x" ++ leftPad '0' 2 (asHex (cast c))) ++ "\"\"" ++)
             else if c < chr 65536 then (("\\u" ++ leftPad '0' 4 (asHex (cast c))) ++ "\"\"" ++)
             else (("\\U" ++ leftPad '0' 8 (asHex (cast c))) ++ "\"\"" ++)
 

@@ -1,0 +1,4 @@
+. ../../testutils.sh
+
+idris2 --cg refc -o stdin_owned Main.idr
+printf 'first\r\n\nworld 世界\n' | $VALGRIND ./build/exec/stdin_owned

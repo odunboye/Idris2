@@ -2,8 +2,8 @@
 
 ## Current measured status
 
-Working tree based on a2a6b482, including the local upstream port and ownership
-repairs. **All 47 RefC golden tests passed** in each mode on both macOS arm64
+Original hardening baseline, committed as bf0a2391 from a2a6b482, including the
+local upstream port and ownership repairs. **All 47 then-existing RefC golden tests passed** in each mode on both macOS arm64
 and local Docker Linux arm64:
 
 - normal native execution;
@@ -33,6 +33,37 @@ via SIGUSR1, and Linux task wait states before terminating the process group.
 
 GitHub Ubuntu x86_64 CI has not been dispatched. Windows, real WASM/bare-metal
 execution and other architectures remain unvalidated. See LINUX_VALIDATION.md.
+
+### Follow-up: stdin ownership (2026-10-31)
+
+The proof-feed streaming snapshot test exposed a native getline-buffer leak.
+Prelude.IO now marks idris2_getStr as RefC owned-string; the C fallback remains
+unchanged. New stdin-owned covers CRLF, empty/Unicode input and EOF. The
+callingConvention golden changed only four source-location comments (98 to 99),
+not generated instructions or expected behavior.
+
+All **48 current tests pass normally and with ASan/UBSan** on macOS arm64 and
+Docker Linux arm64. Address gates instrument runtime/support dependencies;
+Linux explicitly enables LeakSanitizer. Targeted stdin-owned/callingConvention
+also pass TSan on both hosts, including the standalone safepoint probe. This
+follow-up did not rerun all 48 under TSan; the earlier 47-test TSan baseline above
+is separate evidence. Prelude/base were rebuilt after changing the binding.
+
+### Follow-up: DEL/C1 C literals (2026-11-01)
+
+The proof-first server's U+0085 non-trimming test exposed invalid generated C:
+UCNs below U+00A0 are forbidden by C. The RefC string emitter now emits DEL as
+one byte and U+0080..U+009F as UTF-8 C2/80..9F byte escapes, retaining literal
+boundaries so following hexadecimal digits cannot be absorbed. New c1-strings
+checks the entire range, raw output, decoded codepoints and character length.
+Embedded NUL handling is not changed by this fix.
+
+After rebuilding the fork compiler, **all 49 current golden tests pass normally
+and with ASan/UBSan on macOS arm64**, with instrumented runtime/support fixtures
+and the standalone safepoint probe. The earlier 48-test Linux and 47-test full
+TSan evidence remains separate: neither Linux nor TSan was rerun for this new
+literal-emission change. No x86_64/VPS qualification or compiler-correctness
+proof is implied.
 
 ## Repeatable gate
 
@@ -67,7 +98,7 @@ sanitizer checks remain enabled; leak/race/UB reports are NOT suppressed.
 Linux address mode forces detect_leaks=1 and a nonzero leak exit code, rather
 than inheriting ambient options that could silently disable checks.
 
---all discovers non-underscore directories with run files (47 currently). The
+--all discovers non-underscore directories with run files (48 currently). The
 embedded fixture checks native compilation with feature flags; crossCompile
 uses a fake compiler to check flag plumbing. Neither certifies target execution.
 

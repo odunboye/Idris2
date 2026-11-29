@@ -44,8 +44,11 @@ releases its inputs. The marker may coexist with normal library/header fields:
 
 Only use this for CFString results allocated with malloc-compatible allocation;
 it does not describe arbitrary pointers, custom deallocators, or other backends.
-Current annotations cover fastPack, fastConcat, getBufferString and IPv4 address
-formatting. A wrong annotation is a caller/library contract violation.
+Current annotations cover fastPack, fastConcat, getBufferString, stdin getStr
+and IPv4 address formatting. getStr returns the malloc-owned getline buffer;
+even an empty line/EOF buffer must be freed after copying. The stdin-owned
+regression covers CRLF, empty/Unicode lines and EOF, including LeakSanitizer.
+A wrong annotation is a caller/library contract violation.
 
 Libffi callback scalar results are extracted then decref'd. Pointer-bearing
 results need a separate lifetime contract; do not apply scalar cleanup to a
