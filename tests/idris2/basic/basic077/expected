@@ -1,17 +1,19 @@
 Error: Couldn't parse any alternatives:
-1: Expected dot+identifier.
+1: Expected '}'.
 
-LamClauses:9:12--9:13
+LamClauses:9:16--9:18
  5 | module LamClauses
  6 |
  7 | -- 1. Single argument (degenerate — same as \case)
  8 | natName : Nat -> String
  9 | natName = \{ Z => "zero" ; (S Z) => "one" ; (S (S _)) => "many" }
-                ^
-... (29 others)
+                    ^^
+... (30 others)
 Error: Undefined name unsafePerformIO. 
 
 (Interactive):1:1--1:1
  1 | main
      
 
+1/1: Building ImplicitLam (ImplicitLam.idr)
+42

@@ -40,9 +40,6 @@ newBuffer size
             then do buf <- primIO (prim__newBuffer size)
                     pure $ Just buf
                  else pure Nothing
---          if prim__nullAnyPtr buf /= 0
---             then pure Nothing
---             else pure $ Just $ MkBuffer buf size 0
 
 
 ------------------------------------------------------------------------

@@ -51,6 +51,10 @@ idris2docs_venv
 .vscode/*
 # JetBrains IDEs
 .idea/
+# Zed editor
+.zed/
+# Gram editor
+.gram/
 
 # macOS
 .DS_Store

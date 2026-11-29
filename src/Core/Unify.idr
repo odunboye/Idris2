@@ -238,7 +238,7 @@ postpone loc mode logstr env x y
     checkDefined : Defs -> NF vars -> Core ()
     checkDefined defs (NApp _ (NRef _ n) _)
         = do Just _ <- lookupCtxtExact n (gamma defs)
-                  | _ => undefinedName loc n
+                  | _ => throw $ UndefinedName loc n
              pure ()
     checkDefined _ _ = pure ()
 
@@ -1418,7 +1418,6 @@ Eq SolveMode where
   Defaults == Defaults = True
   LastChance == LastChance = True
   _ == _ = False
-
 
 retry : {auto c : Ref Ctxt Defs} ->
         {auto u : Ref UST UState} ->

@@ -506,8 +506,8 @@ namespace Machine
             {ctx : ValidEvalContext b c} ->
             (0 tr : Trace sc (arg :: env) ctx) ->
             View (Beta {sc, arg, env, ctx} tr)
-    VDone : (sc : Term (a :: g) b) ->
-            View (Done {sc})
+    VDone : {0 env : ValidEnv g} -> (sc : Term (a :: g) b) ->
+            View (Done {sc, env})
 
   public export
   vvar : (tr : Trace (Var v) env ctx) ->
@@ -541,7 +541,8 @@ namespace Machine
   view (Var v) env ctx tr = rewrite snd (vvar tr) in VVar _
   view (App f t) env ctx tr = rewrite snd (vapp tr) in VApp _
   view (Lam sc) env ctx@_ tr with (view ctx)
-    _ | [] = rewrite vlam0 Refl tr in VDone sc
+    _ | [] = replace {p = \t => View {t = Lam sc, env, ctx = []} t}
+                      (sym (vlam0 Refl tr)) (VDone {env} sc)
     _ | (arg :: ctx') = rewrite snd (vlamS {env, arg, sc, ctx'} Refl tr) in VBeta _
 
   public export

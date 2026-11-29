@@ -3,3 +3,35 @@ plusZeroRight: n + 0 = n (propositionally)
 testRefl _ = Refl  -- typechecks (n + 0 = n definitional)
 coerced xs = xs    -- typechecks (Vect (n+0) Nat = Vect n Nat)
 OK
+1/1: Building Issue3851 (Issue3851.idr)
+Warning: Main.Bool.f was declared but never defined.
+
+Issue3851:5:3--5:26
+ 1 | namespace Unit
+ 2 |   export f : () -> ()
+ 3 |
+ 4 | namespace Bool
+ 5 |   export f : Bool -> Bool
+       ^^^^^^^^^^^^^^^^^^^^^^^
+
+Warning: Main.Unit.f was declared but never defined.
+
+Issue3851:2:3--2:22
+ 1 | namespace Unit
+ 2 |   export f : () -> ()
+       ^^^^^^^^^^^^^^^^^^^
+
+Warning: Main.g was declared but never defined.
+
+Issue3851:7:1--7:44
+ 3 |
+ 4 | namespace Bool
+ 5 |   export f : Bool -> Bool
+ 6 |
+ 7 | g : (forall m . Monad m => Nat -> ()) -> ()
+     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+Main>    x : Nat
+------------------------------
+res : ()
+Main> Bye for now!
