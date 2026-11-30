@@ -4,3 +4,6 @@ idris2 --no-prelude --check SameModule.idr
 idris2 --no-prelude --check UniverseSource.idr
 idris2 --no-prelude --check Imported.idr
 idris2 --no-prelude --check EarlyCall.idr
+idris2 --no-prelude --check Recursive.idr
+idris2 --no-prelude --check Facade.idr
+idris2 --no-prelude --check HiddenImport.idr

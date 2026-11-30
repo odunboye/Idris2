@@ -43,16 +43,18 @@ onLHS _ = False
 
 -- Share one fresh substitution between the type, requirements and any
 -- calls whose callee had only been declared when the body was checked.
+-- Start with the definition being elaborated in the path, so a deferred
+-- call back to it cannot replay its partially checked body.
 freshenUVars : {auto c : Ref Ctxt Defs} ->
                {auto u : Ref UST UState} ->
                FC -> (defining : Name) -> GlobalDef -> Core (Term [])
 freshenUVars fc owner def =
-  do subst <- instantiate [] def []
+  do (subst, _) <- instantiate True [owner] def []
      pure (substUnivVarsInTerm subst (type def))
   where
-    instantiate : List Name -> GlobalDef -> List (Name, UnivLevel) ->
-                  Core (SortedMap Name UnivLevel)
-    instantiate seen target supplied =
+    instantiate : Bool -> List Name -> GlobalDef -> List (Name, UnivLevel) ->
+                  Core (SortedMap Name UnivLevel, Bool)
+    instantiate direct seen target supplied =
       do let params = case univParams target of
                            [] => collectUVarNamesInTerm (type target)
                            ps => ps
@@ -66,19 +68,26 @@ freshenUVars fc owner def =
          traverse_ (\(l, r) => addUnivConstraint
                                  (substUnivLevel subst l) (substUnivLevel subst r))
                    requirements
-         case definition target of
-              None => when (fullname target /= owner && not (isNil params)) $
-                        update UST { univCalls $=
-                          ((fullname target, map (\n => (n, substUnivLevel subst (UVar n))) params) ::) }
-              _ => pure ()
          let visited = fullname target :: seen
-         traverse_ (\(callee, args) =>
-           unless (callee `elem` visited) $ do
-             defs <- get Ctxt
-             Just gdef <- lookupCtxtExact callee (gamma defs)
-               | Nothing => undefinedName fc callee
-             ignore $ instantiate visited gdef (map (map (substUnivLevel subst)) args)) calls
-         pure subst
+         pendingCalls <- traverse (\(callee, args) =>
+           if callee `elem` visited
+              then pure False
+              else do defs <- get Ctxt
+                      Just gdef <- lookupCtxtExact callee (gamma defs)
+                        | Nothing => undefinedName fc callee
+                      (_, pending) <- instantiate False visited gdef
+                                        (map (map (substUnivLevel subst)) args)
+                      pure pending) calls
+         let pendingHere = case definition target of
+                                None => not (isNil params)
+                                _ => False
+         let pending = pendingHere || or pendingCalls
+         -- Retain one link to the direct callee only if it can still change
+         -- our obligations. Requirements from completed calls were added above.
+         when (direct && fullname target /= owner && pending) $
+           update UST { univCalls $=
+             ((fullname target, map (\n => (n, substUnivLevel subst (UVar n))) params) ::) }
+         pure (subst, pending)
 
 -- Recheck bodies that called a forward declaration before writing the
 -- module. This catches ground calls made before the callee was checked.
@@ -165,7 +174,10 @@ getNameType elabMode rigc env fc x
                      addSemanticDecorations [(nfc, decor, Just def.fullname)]
 
                  est <- get EST
-                 freshTy <- if onLHS elabMode && defining est == i
+                 -- A self reference shares the declaration's inferred levels.
+                 -- Freshening it would replay requirements from earlier clauses
+                 -- and retain new copies of those requirements in each clause.
+                 freshTy <- if defining est == i
                                then pure (type def)
                                else freshenUVars fc !(getFullName (Resolved (defining est))) def
                  pure (Ref fc nt (Resolved i), gnf env (embed freshTy))

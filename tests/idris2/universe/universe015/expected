@@ -97,3 +97,69 @@ EarlyCall:5:1--5:15
  5 | early : Type 1
      ^^^^^^^^^^^^^^
 
+1/1: Building Recursive (Recursive.idr)
+Warning: Recursive.bad was declared but never defined.
+
+Recursive:18:1--18:13
+ 14 |
+ 15 | large : Type 2
+ 16 | large = liftRepeated (Next Zero) (Type 1)
+ 17 |
+ 18 | bad : Type 1
+      ^^^^^^^^^^^^
+
+Warning: Recursive.mutualBad was declared but never defined.
+
+Recursive:32:1--32:19
+ 28 |
+ 29 | mutualLarge : Type 2
+ 30 | mutualLarge = right (Next Zero) (Type 1)
+ 31 |
+ 32 | mutualBad : Type 1
+      ^^^^^^^^^^^^^^^^^^
+
+Error: While processing right hand side of bad. Universe level error: Recursive.{u:1} is not <= (0+1)
+  unsatisfiable constraint
+
+Recursive:19:7--19:40
+ 15 | large : Type 2
+ 16 | large = liftRepeated (Next Zero) (Type 1)
+ 17 |
+ 18 | bad : Type 1
+ 19 | bad = liftRepeated (Next Zero) (Type 1)
+            ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+Error: While processing right hand side of mutualBad. Universe level error: Recursive.{u:2} is not <= (0+1)
+  unsatisfiable constraint
+
+Recursive:33:13--33:39
+ 29 | mutualLarge : Type 2
+ 30 | mutualLarge = right (Next Zero) (Type 1)
+ 31 |
+ 32 | mutualBad : Type 1
+ 33 | mutualBad = right (Next Zero) (Type 1)
+                  ^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+2/2: Building Facade (Facade.idr)
+3/3: Building HiddenImport (HiddenImport.idr)
+Warning: HiddenImport.bad was declared but never defined.
+
+HiddenImport:8:1--8:13
+ 4 |
+ 5 | good : Type 2
+ 6 | good = widen (Type 1)
+ 7 |
+ 8 | bad : Type 1
+     ^^^^^^^^^^^^
+
+Error: While processing right hand side of bad. Universe level error: HiddenImport.{u:1} is not <= (0+1)
+  unsatisfiable constraint
+
+HiddenImport:9:7--9:21
+ 5 | good : Type 2
+ 6 | good = widen (Type 1)
+ 7 |
+ 8 | bad : Type 1
+ 9 | bad = widen (Type 1)
+           ^^^^^^^^^^^^^^
+
