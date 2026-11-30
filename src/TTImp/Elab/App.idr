@@ -281,25 +281,6 @@ isLevelClosureFull : {vars : _} -> {auto c : Ref Ctxt Defs} ->
                      Defs -> Closure vars -> Core Bool
 isLevelClosureFull defs cl = isLevelType !(evalClosure defs cl)
 
--- Read a checked Level argument. Evaluating it also handles aliases and
--- expressions such as lsuc lzero.
-levelArgument : {vars : _} -> {auto c : Ref Ctxt Defs} ->
-                Defs -> NF vars -> Core (Maybe UnivLevel)
-levelArgument defs (NDCon _ n _ _ args)
-    = case (nameRoot !(toFullNames n), args) of
-           ("LZero", []) => pure (Just UZero)
-           ("LSuc", [(_, arg)]) => map (map USucc) (levelArgument defs !(evalClosure defs arg))
-           _ => pure Nothing
-levelArgument _ (NApp _ (NLocal _ _ p) [])
-    = pure (Just (UVar (nameAt p)))
-levelArgument defs (NApp _ (NRef Func n) [(_, left), (_, right)])
-    = if nameRoot !(toFullNames n) == "lmax"
-         then do l <- levelArgument defs !(evalClosure defs left)
-                 r <- levelArgument defs !(evalClosure defs right)
-                 pure (UMax <$> l <*> r)
-         else pure Nothing
-levelArgument _ _ = pure Nothing
-
 instantiateLevel : {vars : _} -> {auto c : Ref Ctxt Defs} ->
                    FC -> Defs -> Env Term vars -> Name ->
                    Maybe UnivLevel -> NF vars -> Core (NF vars)

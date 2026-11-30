@@ -1,0 +1,111 @@
+1/1: Building LevelBounds (LevelBounds.idr)
+2/2: Building LevelBoundsImport (LevelBoundsImport.idr)
+2/2: Building LevelBoundsRejected (LevelBoundsRejected.idr)
+Warning: LevelBoundsRejected.bad was declared but never defined.
+
+LevelBoundsRejected:5:1--5:13
+ 1 | module LevelBoundsRejected
+ 2 |
+ 3 | import LevelBounds
+ 4 |
+ 5 | bad : Type 0
+     ^^^^^^^^^^^^
+
+Warning: LevelBoundsRejected.badAuto was declared but never defined.
+
+LevelBoundsRejected:23:1--23:17
+ 19 | levelEquality : (u, v : Level) ->
+ 20 |                 (0 bound : LevelLTE (lsuc u) v) -> Type (lsuc u) = Type v
+ 21 | levelEquality u v bound = Refl
+ 22 |
+ 23 | badAuto : Type 0
+      ^^^^^^^^^^^^^^^^
+
+Warning: LevelBoundsRejected.escape was declared but never defined.
+
+LevelBoundsRejected:8:1--8:57
+ 4 |
+ 5 | bad : Type 0
+ 6 | bad = widen lzero lzero (Type 0) LevelLTEZero
+ 7 |
+ 8 | escape : (u, v : Level) -> (a : Type (lsuc u)) -> Type v
+     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+Warning: LevelBoundsRejected.Shadow.forged was declared but never defined.
+
+LevelBoundsRejected:15:3--16:60
+ 15 |   forged : (u, v : Level) -> (a : Type (lsuc u)) ->
+ 16 |            (0 bound : Shadow.LevelLTE (lsuc u) v) -> Type v
+
+Warning: LevelBoundsRejected.levelEquality was declared but never defined.
+
+LevelBoundsRejected:19:1--20:74
+ 19 | levelEquality : (u, v : Level) ->
+ 20 |                 (0 bound : LevelLTE (lsuc u) v) -> Type (lsuc u) = Type v
+
+Error: While processing right hand side of bad. When unifying:
+    LevelLTE LZero lzero
+and:
+    LevelLTE (lsuc lzero) lzero
+Mismatch between: LZero and LSuc lzero.
+
+LevelBoundsRejected:6:34--6:46
+ 2 |
+ 3 | import LevelBounds
+ 4 |
+ 5 | bad : Type 0
+ 6 | bad = widen lzero lzero (Type 0) LevelLTEZero
+                                      ^^^^^^^^^^^^
+
+Error: While processing right hand side of escape. When unifying:
+    (u : Level) -> (v : Level) -> Type 1 -> (0 _ : LevelLTE (lsuc u) v) -> Type
+and:
+    Level -> Level -> Type 1 -> Type
+Mismatch between: (0 _ : LevelLTE (lsuc u) v) -> Type and Type.
+
+LevelBoundsRejected:9:10--9:15
+ 5 | bad : Type 0
+ 6 | bad = widen lzero lzero (Type 0) LevelLTEZero
+ 7 |
+ 8 | escape : (u, v : Level) -> (a : Type (lsuc u)) -> Type v
+ 9 | escape = widen
+              ^^^^^
+
+Error: While processing right hand side of forged. When unifying:
+    Type 1
+and:
+    Type
+Mismatch between: Type 1 and Type.
+
+LevelBoundsRejected:17:24--17:25
+ 13 |     Bogus : LevelLTE lower upper
+ 14 |
+ 15 |   forged : (u, v : Level) -> (a : Type (lsuc u)) ->
+ 16 |            (0 bound : Shadow.LevelLTE (lsuc u) v) -> Type v
+ 17 |   forged u v a bound = a
+                             ^
+
+Error: While processing right hand side of levelEquality. When unifying:
+    Type = Type
+and:
+    Type 1 = Type
+Mismatch between: Type and Type 1.
+
+LevelBoundsRejected:21:27--21:31
+ 17 |   forged u v a bound = a
+ 18 |
+ 19 | levelEquality : (u, v : Level) ->
+ 20 |                 (0 bound : LevelLTE (lsuc u) v) -> Type (lsuc u) = Type v
+ 21 | levelEquality u v bound = Refl
+                                ^^^^
+
+Error: While processing right hand side of badAuto. Can't find an implementation for LevelLTE (LSuc LZero) LZero.
+
+LevelBoundsRejected:24:11--24:41
+ 20 |                 (0 bound : LevelLTE (lsuc u) v) -> Type (lsuc u) = Type v
+ 21 | levelEquality u v bound = Refl
+ 22 |
+ 23 | badAuto : Type 0
+ 24 | badAuto = widenAuto lzero lzero (Type 0)
+                ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+

@@ -70,6 +70,15 @@ lmax LZero     r         = r
 lmax l         LZero     = l
 lmax (LSuc l') (LSuc r') = LSuc (lmax l' r')
 
+||| Evidence that the first universe level is at most the second.
+||| Pass this as an erased argument to use the bound during type checking.
+public export
+data LevelLTE : Level -> Level -> Type where
+  LevelLTEZero : LevelLTE LZero upper
+  LevelLTESucc : LevelLTE lower upper ->
+                 LevelLTE (LSuc lower) (LSuc upper)
+  LevelLTEStep : LevelLTE lower upper -> LevelLTE lower (LSuc upper)
+
 -- Unit type and pairs
 
 ||| The canonical single-element type, also known as the trivially true

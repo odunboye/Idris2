@@ -22,6 +22,65 @@ import Libraries.Data.NameMap
 
 %default covering
 
+builtinLevelName : Name -> String -> Bool
+builtinLevelName n root = n == NS builtinNS (UN (Basic root))
+
+readLevelArgument : {vars : _} -> {auto c : Ref Ctxt Defs} ->
+                    (Name -> String -> Bool) -> Defs -> NF vars ->
+                    Core (Maybe UnivLevel)
+readLevelArgument matches defs (NDCon _ n _ _ args)
+    = do name <- toFullNames n
+         case args of
+           [] => pure (if matches name "LZero" then Just UZero else Nothing)
+           [(_, arg)] => if matches name "LSuc"
+                            then map (map USucc) (readLevelArgument matches defs !(evalClosure defs arg))
+                            else pure Nothing
+           _ => pure Nothing
+readLevelArgument _ _ (NApp _ (NLocal _ _ p) []) =
+    pure (Just (UVar (nameAt p)))
+readLevelArgument matches defs (NApp _ (NRef Func n) [(_, left), (_, right)]) =
+    if matches !(toFullNames n) "lmax"
+       then do l <- readLevelArgument matches defs !(evalClosure defs left)
+               r <- readLevelArgument matches defs !(evalClosure defs right)
+               pure (UMax <$> l <*> r)
+       else pure Nothing
+readLevelArgument _ _ _ = pure Nothing
+
+-- Read a checked Level argument, including the legacy no-Prelude Level type.
+export
+levelArgument : {vars : _} -> {auto c : Ref Ctxt Defs} ->
+                Defs -> NF vars -> Core (Maybe UnivLevel)
+levelArgument = readLevelArgument (\n, root => nameRoot n == root)
+
+-- The proof type must be Builtin.LevelLTE, even in the presence of a
+-- user-defined type with the same short name.
+hasLevelBound : {vars : _} -> {auto c : Ref Ctxt Defs} ->
+                Env Term vars -> UnivLevel -> UnivLevel -> Core Bool
+hasLevelBound env lower upper =
+    if not (isConcrete lower && isConcrete upper) &&
+       all unique (requirementNames (lower, upper))
+       then search env
+       else pure False
+  where
+    unique : Name -> Bool
+    unique n = length (filter (== n) vars) == 1
+
+    search : {scope : _} -> Env Term scope -> Core Bool
+    search [] = pure False
+    search (binder :: rest) =
+      do defs <- get Ctxt
+         case !(nf defs rest (binderType binder)) of
+           NTCon _ name _ [(_, l), (_, r)] =>
+             if builtinLevelName !(toFullNames name) "LevelLTE"
+                then do left <- readLevelArgument builtinLevelName defs !(evalClosure defs l)
+                        right <- readLevelArgument builtinLevelName defs !(evalClosure defs r)
+                        if map normaliseLevel left == Just lower &&
+                           map normaliseLevel right == Just upper
+                           then pure True
+                           else search rest
+                else search rest
+           _ => search rest
+
 public export
 data UnifyMode = InLHS
                | InTerm
@@ -1279,7 +1338,10 @@ mutual
              let checkLevel : UnivLevel -> UnivLevel -> Core ()
                  checkLevel x y = case leqUnivLevel x y of
                    Just True => pure ()
-                   Just False => convertError loc env (NType EmptyFC l) (NType EmptyFC r)
+                   Just False => do
+                     justified <- if atTop mode then hasLevelBound env x y else pure False
+                     unless justified $
+                       convertError loc env (NType EmptyFC l) (NType EmptyFC r)
                    Nothing => addUnivConstraint x y
              checkLevel l r
              unless (atTop mode) (checkLevel r l)

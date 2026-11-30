@@ -1,0 +1,5 @@
+. ../../../testutils.sh
+
+idris2 --check LevelBounds.idr
+idris2 --check LevelBoundsImport.idr
+idris2 --check LevelBoundsRejected.idr
