@@ -1,0 +1,9 @@
+. ../../testutils.sh
+
+idris2_no_clean --cg refc -o deep_release Main.idr || exit
+(
+    case "$(uname -s)" in
+        Darwin|Linux) ulimit -s 1024 || exit ;;
+    esac
+    $VALGRIND ./build/exec/deep_release 200000
+)

@@ -907,6 +907,52 @@ void idris2_collectCycles(void) {
 #endif
 }
 
+/* Release a constructor whose last reference has been dropped and whose
+ * cycle-root entry has already been removed. The caller holds the release
+ * depth marker for this entire chain. */
+static void releaseConstructorTail(Value_Constructor *constr) {
+  for (;;) {
+    int last = constr->total - 1;
+    for (int i = 0; i < last; i++)
+      idris2_removeReference(constr->args[i]);
+    if (last < 0) {
+      IDRIS2_FREE(constr);
+      return;
+    }
+
+    Value *tail = constr->args[last];
+    if (!tail || idris2_vp_is_unboxed(tail) ||
+        tail->header.tag != CONSTRUCTOR_TAG) {
+      idris2_removeReference(tail);
+      IDRIS2_FREE(constr);
+      return;
+    }
+
+    /* The transferred edge keeps the child alive until its decrement.
+     * The zero-count parent is unbuffered and cannot be reached by live code. */
+    IDRIS2_FREE(constr);
+    IDRIS2_INC_MEMSTAT(n_removeReference);
+    if (atomic_load_explicit(&tail->header.refCounter, memory_order_relaxed) ==
+        IDRIS2_VP_REFCOUNTER_MAX) {
+      IDRIS2_INC_MEMSTAT(n_tried_to_kill_immortals);
+      return;
+    }
+
+    CC_LOCK();
+    uint32_t old_rc = atomic_fetch_sub_explicit(&tail->header.refCounter, 1,
+                                                memory_order_acq_rel);
+    if (old_rc != 1) {
+      possibleCycleRoot(tail);
+      CC_UNLOCK();
+      return;
+    }
+    idris2_cc_remove_if_buffered(tail);
+    CC_UNLOCK();
+    IDRIS2_INC_MEMSTAT(n_freed);
+    constr = (Value_Constructor *)tail;
+  }
+}
+
 void idris2_removeReference(Value *elem) {
   IDRIS2_INC_MEMSTAT(n_removeReference);
   /* Safepoint poll removed: removeReference can be called with uncounted raw
@@ -1062,13 +1108,10 @@ void idris2_removeReference(Value *elem) {
       break;
     }
 
-    case CONSTRUCTOR_TAG: {
-      Value_Constructor *constr = (Value_Constructor *)elem;
-      for (int i = 0; i < constr->total; i++) {
-        idris2_removeReference(constr->args[i]);
-      }
-      break;
-    }
+    case CONSTRUCTOR_TAG:
+      releaseConstructorTail((Value_Constructor *)elem);
+      goto children_released;
+
     case IOREF_TAG:
       idris2_removeReference(
           atomic_load_explicit(&((Value_IORef *)elem)->v, memory_order_relaxed));
@@ -1148,6 +1191,7 @@ void idris2_removeReference(Value *elem) {
       break;
     }
     IDRIS2_FREE(elem);
+  children_released:
     idris2_removeRef_depth--;
     /* Now that we've fully unwound to the outermost call, run any deferred
      * cycle collection that was held back to avoid mid-recursion corruption.

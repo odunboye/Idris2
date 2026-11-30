@@ -1,0 +1,45 @@
+module Main
+
+import Data.IORef
+import System
+
+%foreign "C:idris2_getNull,libidris2_support,idris_support.h"
+nullPointer : PrimIO AnyPtr
+
+-- Tail recursion isolates the stack used by disposal from construction.
+buildList : Nat -> List Bits64 -> List Bits64
+buildList Z tail = tail
+buildList (S n) tail = buildList n (cast (S n) :: tail)
+
+first : List Bits64 -> Bits64
+first [] = 0
+first (x :: _) = x
+
+managed : IORef String -> String -> IO GCAnyPtr
+managed order label = do
+  ptr <- primIO nullPointer
+  onCollectAny ptr (\_ => modifyIORef order (++ label))
+
+discard : List GCAnyPtr -> Bool
+discard [] = False
+discard (_ :: _) = True
+
+finalizerOrder : IO String
+finalizerOrder = do
+  order <- newIORef ""
+  a <- managed order "A"
+  b <- managed order "B"
+  c <- managed order "C"
+  if discard [a, b, c]
+    then readIORef order
+    else pure "empty"
+
+main : IO ()
+main = do
+  [_, size] <- getArgs | _ => pure ()
+  let n : Nat = cast size
+  printLn $ first (buildList n [])
+  let shared = buildList 3 [999]
+  printLn $ first (buildList n shared)
+  printLn $ sum shared
+  putStrLn !finalizerOrder
