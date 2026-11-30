@@ -15,6 +15,7 @@ import Libraries.Data.DList
 import Data.SortedSet
 import Data.SortedMap
 import Data.Vect
+import Data.List
 
 import System
 import System.File
@@ -439,22 +440,51 @@ const2Integer c i =
         (B64 x) => "UINT64_C(\{show x})"
         _ => show i
 
+record ConstructorTail where
+    constructor MkConstructorTail
+    loc : FC
+    name : Name
+    info : ConInfo
+    tag : Maybe Int
+    fields : List AVar
+    destination : Nat
+    owner : Env
+
 data TailPositionStatus
     = InTailPosition
-    | InSelfTailPosition Name (List Int)
+    | InSelfTailPosition Name (List Int) Bool
+    | InConstructorTailPosition (List Int) ConstructorTail
     | NotInTailPosition
 
-hasSelfTail : Name -> Nat -> ANF -> Bool
-hasSelfTail target arity (ALet _ _ _ body) =
-    hasSelfTail target arity body
-hasSelfTail target arity (AConCase _ _ alts def) =
-    any (\(MkAConAlt _ _ _ _ body) => hasSelfTail target arity body) alts
-    || any (hasSelfTail target arity) def
-hasSelfTail target arity (AConstCase _ _ alts def) =
-    any (\(MkAConstAlt _ body) => hasSelfTail target arity body) alts
-    || any (hasSelfTail target arity) def
-hasSelfTail target arity (AAppName _ Nothing n args) = n == target && length args == arity
-hasSelfTail _ _ _ = False
+-- Only move a constructor with a single recursive result field. The other
+-- fields are already evaluated ANF variables.
+constructorTailField : Int -> ConInfo -> List AVar -> Maybe Nat
+constructorTailField result info fields =
+    if info == NIL || info == NOTHING || info == ZERO || info == UNIT
+        then Nothing
+        else case Data.List.findIndices (== ALocal result) fields of
+            [field] => Just field
+            _ => Nothing
+
+-- Arguments may have their own let bindings inside the recursive RHS.
+endsInSelfCall : Name -> Nat -> ANF -> Bool
+endsInSelfCall target arity (ALet _ _ _ body) = endsInSelfCall target arity body
+endsInSelfCall target arity (AAppName _ Nothing n args) = n == target && length args == arity
+endsInSelfCall _ _ _ = False
+
+hasSelfTail : Name -> Nat -> Bool -> ANF -> Bool
+hasSelfTail target arity _ (ALet _ var value (ACon _ _ info _ fields)) =
+    endsInSelfCall target arity value && isJust (constructorTailField var info fields)
+hasSelfTail target arity underConstructor (ALet _ _ _ body) =
+    hasSelfTail target arity underConstructor body
+hasSelfTail target arity underConstructor (AConCase _ _ alts def) =
+    any (\(MkAConAlt _ _ _ _ body) => hasSelfTail target arity underConstructor body) alts
+    || any (hasSelfTail target arity underConstructor) def
+hasSelfTail target arity underConstructor (AConstCase _ _ alts def) =
+    any (\(MkAConstAlt _ body) => hasSelfTail target arity underConstructor body) alts
+    || any (hasSelfTail target arity underConstructor) def
+hasSelfTail target arity False (AAppName _ Nothing n args) = n == target && length args == arity
+hasSelfTail _ _ _ _ = False
 
 -- Materialize all argument references before overwriting any C parameter.
 -- The same owned/borrowed accounting as a closure handles duplicate args.
@@ -557,6 +587,25 @@ mutual
         emit emptyFC "\{returnvar} = \{!(cStatementsFromANF body tailPosition)};"
         decreaseIndentation
 
+    ordinaryLet : {auto a : Ref ArgCounter Nat}
+               -> {auto oft : Ref OutfileText Output}
+               -> {auto il : Ref IndentLevel Nat}
+               -> {auto e : Ref EnvTracker Env}
+               -> {auto _ : Ref ConstDef (SortedMap Constant ConstDef)}
+               -> Env -> FC -> Int -> ANF -> ANF -> TailPositionStatus -> Core String
+    ordinaryLet env fc var value body tailPosition = do
+        let usedVars = freeVariables body
+        let borrowVal = intersection env.owned (delete (ALocal var) usedVars)
+        let owned' = if contains (ALocal var) usedVars then insert (ALocal var) borrowVal else borrowVal
+        let usedCons = usedConstructors value
+        -- When translating value into C, we borrow variables that will be used in body
+        let valueEnv = { reuseMap $= (`intersectionMap` usedCons) } (moveFromOwnedToBorrowed env borrowVal)
+        put EnvTracker valueEnv
+        emit fc $ "Value * var_\{show var} = \{!(cStatementsFromANF value NotInTailPosition)};"
+        unless (contains (ALocal var) usedVars) $ emit fc $ "idris2_removeReference(var_\{show var});"
+        put EnvTracker ({ owned := owned', reuseMap $= (`differenceMap` usedCons) } env)
+        cStatementsFromANF body tailPosition
+
     cStatementsFromANF : {auto a : Ref ArgCounter Nat}
                       -> {auto oft : Ref OutfileText Output}
                       -> {auto il : Ref IndentLevel Nat}
@@ -571,7 +620,14 @@ mutual
         let nargs = length args
         case tailPosition of
             InTailPosition => makeClosure fc n args 0
-            InSelfTailPosition target params =>
+            InConstructorTailPosition params con => do
+                callEnv <- get EnvTracker
+                put EnvTracker con.owner
+                node <- cStatementsFromANF (ACon con.loc con.name con.info con.tag con.fields) NotInTailPosition
+                emit fc "*refc_destination = \{node};"
+                emit fc "refc_destination = &((Value_Constructor*)\{node})->args[\{show con.destination}];"
+                restartSelf fc callEnv.owned params args
+            InSelfTailPosition target params _ =>
                 if isNothing lazy && n == target && nargs == length params
                     then restartSelf fc (!(get EnvTracker)).owned params args
                     else makeClosure fc n args 0
@@ -591,17 +647,21 @@ mutual
 
     cStatementsFromANF (ALet fc var value body) tailPosition = do
         env <- get EnvTracker
-        let usedVars = freeVariables body
-        let borrowVal = intersection env.owned (delete (ALocal var) usedVars)
-        let owned' = if contains (ALocal var) usedVars then insert (ALocal var) borrowVal else borrowVal
-        let usedCons = usedConstructors value
-        -- When translating value into C, we borrow variables that will be used in body
-        let valueEnv = { reuseMap $= (`intersectionMap` usedCons) } (moveFromOwnedToBorrowed env borrowVal)
-        put EnvTracker valueEnv
-        emit fc $ "Value * var_\{show var} = \{!(cStatementsFromANF value NotInTailPosition)};"
-        unless (contains (ALocal var) usedVars) $ emit fc $ "idris2_removeReference(var_\{show var});"
-        put EnvTracker ({ owned := owned', reuseMap $= (`differenceMap` usedCons) } env)
-        cStatementsFromANF body tailPosition
+        case (tailPosition, body) of
+            (InSelfTailPosition target params True, ACon conFC con info tag fields) =>
+                case constructorTailField var info fields of
+                    Just field =>
+                        if endsInSelfCall target (length params) value && null (values env.reuseMap)
+                            then do
+                                let fields' = map (\v => if v == ALocal var then ANull else v) fields
+                                -- Evaluate arguments before constructing the node. The
+                                -- recursive RHS borrows any values kept by the node.
+                                put EnvTracker (moveFromOwnedToBorrowed env (fromList fields'))
+                                cStatementsFromANF value (InConstructorTailPosition params
+                                    (MkConstructorTail conFC con info tag fields' field env))
+                            else ordinaryLet env fc var value body tailPosition
+                    Nothing => ordinaryLet env fc var value body tailPosition
+            _ => ordinaryLet env fc var value body tailPosition
 
     cStatementsFromANF (ACon fc n coninfo tag args) _ = do
         if coninfo == NIL || coninfo == NOTHING || coninfo == ZERO || coninfo == UNIT
@@ -1440,8 +1500,12 @@ createCFunctions n (MkAFun args anf) = do
     emit EmptyFC fn
     emit EmptyFC "{"
     increaseIndentation
-    let selfTail = nargs <= MaxExtractFunArgs && hasSelfTail fullName nargs anf
-    let position = if selfTail then InSelfTailPosition fullName args else InTailPosition
+    let constructorTail = nargs <= MaxExtractFunArgs && hasSelfTail fullName nargs True anf
+    let selfTail = constructorTail || (nargs <= MaxExtractFunArgs && hasSelfTail fullName nargs False anf)
+    let position = if selfTail then InSelfTailPosition fullName args constructorTail else InTailPosition
+    when constructorTail $ do
+        emit EmptyFC "Value *refc_result = NULL;"
+        emit EmptyFC "Value **refc_destination = &refc_result;"
     when selfTail $ do
         emit EmptyFC "for (;;) {"
         increaseIndentation
@@ -1453,7 +1517,13 @@ createCFunctions n (MkAFun args anf) = do
       pure ()
     removeVars (varName <$> Prelude.toList shouldDrop)
     _ <- newRef EnvTracker (MkEnv bodyFreeVars empty)
-    emit EmptyFC $ "return \{!(cStatementsFromANF anf position)};"
+    result <- cStatementsFromANF anf position
+    case constructorTail of
+        True => do
+            emit EmptyFC "if (refc_destination == &refc_result) return \{result};"
+            emit EmptyFC "*refc_destination = idris2_trampoline(\{result});"
+            emit EmptyFC "return refc_result;"
+        False => emit EmptyFC "return \{result};"
     when selfTail $ do
         decreaseIndentation
         emit EmptyFC "}"

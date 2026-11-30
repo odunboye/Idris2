@@ -8,5 +8,6 @@
 #   3. CPS (higher-order tail calls through closures)
 #   4. >16-argument function (FUNStar / var_arglist dispatch path)
 #   5. Argument rotation and sharing
+#   6. Recursion under constructors
 
 idris2_no_clean --cg refc -o refc_tco TestTCO.idr && $VALGRIND ./build/exec/refc_tco
