@@ -29,14 +29,11 @@ Value *reverse(Value *str) {
   /* Collect code points */
   size_t cpCount = utf8_cp_count(s);
   uint32_t *cps = malloc(cpCount * sizeof(uint32_t));
-  int *widths = malloc(cpCount * sizeof(int));
   IDRIS2_REFC_VERIFY(cps, "malloc failed");
-  IDRIS2_REFC_VERIFY(widths, "malloc failed");
 
   const char *p = s;
   for (size_t i = 0; i < cpCount; i++) {
-    widths[i] = utf8_decode(p, &cps[i]);
-    p += widths[i];
+    p += utf8_decode(p, &cps[i]);
   }
 
   /* Re-encode in reverse order */
@@ -48,7 +45,6 @@ Value *reverse(Value *str) {
   *out = '\0';
 
   free(cps);
-  free(widths);
   return (Value *)retVal;
 }
 
@@ -182,17 +178,16 @@ char *fastConcat(Value *strList) {
 }
 
 typedef struct {
-  char *str;
   int pos;
+  char str[];
 } String_Iterator;
 
 Value *stringIteratorNew(char *str) {
-  int l = strlen(str);
-
-  String_Iterator *it = (String_Iterator *)malloc(sizeof(String_Iterator));
+  size_t l = strlen(str);
+  IDRIS2_REFC_VERIFY(l <= SIZE_MAX - sizeof(String_Iterator) - 1,
+                     "string iterator size overflow");
+  String_Iterator *it = malloc(sizeof *it + l + 1);
   IDRIS2_REFC_VERIFY(it, "malloc failed");
-  it->str = (char *)malloc(l + 1);
-  IDRIS2_REFC_VERIFY(it->str, "malloc failed");
   it->pos = 0;
   memcpy(it->str, str, l + 1); // Take a copy of str, in case it gets GCed
 
@@ -223,7 +218,6 @@ Value *stringIteratorNew(char *str) {
 #pragma GCC diagnostic ignored "-Wunused-parameter"
 Value *onCollectStringIterator(Value_Pointer *ptr, void *IDRIS2_UNUSED null) {
   String_Iterator *it = (String_Iterator *)ptr->p;
-  free(it->str);
   free(it);
   /* The runtime transfers the pointer wrapper to this finalizer, just as
    * it does for generated Idris callbacks. Consume that reference too. */
