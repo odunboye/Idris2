@@ -232,6 +232,33 @@ record Env where
   constructor MkEnv
   owned : Owned
   reuseMap : ReuseMap
+  letBodyUses : SortedMap Int (SortedSet AVar)
+
+-- Each ANF let binder has a distinct local number within a function.
+-- Save its continuation's free variables while walking bottom-up, so
+-- emitting a long sequence of lets need not rescan each remaining suffix.
+letBodyFreeVariables : ANF -> (SortedSet AVar, SortedMap Int (SortedSet AVar))
+letBodyFreeVariables = collect empty where
+    collect : SortedMap Int (SortedSet AVar) -> ANF
+           -> (SortedSet AVar, SortedMap Int (SortedSet AVar))
+    collect cache (ALet _ var value body) =
+        let (bodyVars, bodyCache) = collect cache body
+            (valueVars, both) = collect (insert var bodyVars bodyCache) value in
+            (union (delete (ALocal var) bodyVars) valueVars, both)
+    collect cache (AConCase _ sc alts def) =
+        let (defVars, defCache) = maybe (empty, cache) (collect cache) def
+            (vars, next) = foldl (\(seen, acc), (MkAConAlt _ _ _ args body) =>
+                let (bodyVars, afterBody) = collect acc body in
+                    (union seen (difference bodyVars (fromList (map ALocal args))), afterBody))
+                (defVars, defCache) alts in
+            (insert sc vars, next)
+    collect cache (AConstCase _ sc alts def) =
+        let (defVars, defCache) = maybe (empty, cache) (collect cache) def
+            (vars, next) = foldl (\(seen, acc), (MkAConstAlt _ body) =>
+                let (bodyVars, afterBody) = collect acc body in
+                    (union seen bodyVars, afterBody)) (defVars, defCache) alts in
+            (insert sc vars, next)
+    collect cache node = (freeVariables node, cache)
 
 ------------------------------------------------------------------------
 -- Output generation: using a difference list for efficient append
@@ -593,7 +620,9 @@ mutual
                -> {auto _ : Ref ConstDef (SortedMap Constant ConstDef)}
                -> Env -> FC -> Int -> ANF -> ANF -> TailPositionStatus -> Core String
     ordinaryLet env fc var value body tailPosition = do
-        let usedVars = freeVariables body
+        let usedVars = case lookup var env.letBodyUses of
+                Just cached => cached
+                Nothing => freeVariables body
         let borrowVal = intersection env.owned (delete (ALocal var) usedVars)
         let owned' = if contains (ALocal var) usedVars then insert (ALocal var) borrowVal else borrowVal
         let usedCons = usedConstructors value
@@ -1492,7 +1521,7 @@ createCFunctions n (MkAFun args anf) = do
     update FunctionDefinitions $ \otherDefs => (fn ++ ";\n") :: otherDefs
 
     let argsVars = fromList $ ALocal <$> args
-    let bodyFreeVars = freeVariables anf
+    let (bodyFreeVars, letUses) = letBodyFreeVariables anf
     let shouldDrop = difference argsVars bodyFreeVars
     let argsNrs = getArgsNrList args Z
     emit EmptyFC fn
@@ -1514,7 +1543,7 @@ createCFunctions n (MkAFun args anf) = do
          pure $ i + 1) 0 args
       pure ()
     removeVars (varName <$> Prelude.toList shouldDrop)
-    _ <- newRef EnvTracker (MkEnv bodyFreeVars empty)
+    _ <- newRef EnvTracker (MkEnv bodyFreeVars empty letUses)
     result <- cStatementsFromANF anf position
     case constructorTail of
         True => do
