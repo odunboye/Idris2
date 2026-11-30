@@ -158,14 +158,23 @@ def main():
                                   (task / 'wchan').read_text().strip(), flush=True)
                         except OSError:
                             pass
-                    try:
-                        process.send_signal(signal.SIGUSR1)
-                    except ProcessLookupError:
-                        pass
-                    try:
-                        stdout, stderr = process.communicate(timeout=0.2)
-                    except subprocess.TimeoutExpired:
-                        os.killpg(process.pid, signal.SIGKILL)
+                    # Two time-separated progress snapshots distinguish a
+                    # slow probe from a fixed phase. The deadline still fails.
+                    for _ in range(2):
+                        try:
+                            process.send_signal(signal.SIGUSR1)
+                        except ProcessLookupError:
+                            pass
+                        try:
+                            stdout, stderr = process.communicate(timeout=0.2)
+                            break
+                        except subprocess.TimeoutExpired:
+                            continue
+                    else:
+                        try:
+                            os.killpg(process.pid, signal.SIGKILL)
+                        except ProcessLookupError:
+                            pass
                         stdout, stderr = process.communicate()
                 print(stdout, end='', flush=True)
                 print(stderr, end='', file=sys.stderr, flush=True)

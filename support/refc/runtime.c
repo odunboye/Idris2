@@ -4,6 +4,25 @@
 #include "memoryManagement.h"
 #include "refc_util.h"
 
+#ifndef IDRIS2_NO_THREADS
+#include <pthread.h>
+
+static pthread_mutex_t callback_allocator = PTHREAD_MUTEX_INITIALIZER;
+
+void idris2_lock_callback_allocator(void) {
+  IDRIS2_REFC_VERIFY(pthread_mutex_lock(&callback_allocator) == 0,
+                     "RefC could not lock the callback allocator");
+}
+
+void idris2_unlock_callback_allocator(void) {
+  IDRIS2_REFC_VERIFY(pthread_mutex_unlock(&callback_allocator) == 0,
+                     "RefC could not unlock the callback allocator");
+}
+#else
+void idris2_lock_callback_allocator(void) {}
+void idris2_unlock_callback_allocator(void) {}
+#endif
+
 void idris2_missing_ffi(void) {
   IDRIS2_WRITE_STDERR(
       "ERROR: A foreign function was called that has no implementation\n"

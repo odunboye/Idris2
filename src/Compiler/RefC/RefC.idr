@@ -1194,13 +1194,16 @@ emitOneCallback key args ret hasWorld = do
     emit EmptyFC $ "  if (!" ++ cifReadyV ++ ") { " ++ prepareFn ++ "(); " ++ cifReadyV ++ " = 1; }"
     emit EmptyFC "#endif"
     emit EmptyFC   "  void *_fn_ptr = NULL;"
+    emit EmptyFC   "  idris2_lock_callback_allocator();"
     emit EmptyFC   "  ffi_closure *_fc = ffi_closure_alloc(sizeof(ffi_closure), &_fn_ptr);"
     emit EmptyFC   "  IDRIS2_REFC_VERIFY(_fc && _fn_ptr, \"RefC could not allocate callback trampoline\");"
     emit EmptyFC   "  _scope->allocation = _fc;"
     emit EmptyFC   "  _scope->closure = _clo;"
     emit EmptyFC   "  _scope->owner = &idris2_callback_thread;"
-    emit EmptyFC $ "  IDRIS2_REFC_VERIFY(ffi_prep_closure_loc(_fc, &" ++ cifV ++ ", "
-                ++ handlerFn ++ ", _scope, _fn_ptr) == FFI_OK, \"RefC could not prepare callback trampoline\");"
+    emit EmptyFC $ "  ffi_status _status = ffi_prep_closure_loc(_fc, &" ++ cifV ++ ", "
+                ++ handlerFn ++ ", _scope, _fn_ptr);"
+    emit EmptyFC   "  idris2_unlock_callback_allocator();"
+    emit EmptyFC   "  IDRIS2_REFC_VERIFY(_status == FFI_OK, \"RefC could not prepare callback trampoline\");"
     emit EmptyFC $ "  return (" ++ retCType ++ " (*)(" ++ fpArgsStr ++ "))_fn_ptr;"
     emit EmptyFC "}"
 
@@ -1323,7 +1326,9 @@ emitCallbackCode = do
 
             static inline void idris2_release_callback(idris2_callback_scope *scope) {
             #if IDRIS2_HAS_FFI
+              idris2_lock_callback_allocator();
               ffi_closure_free(scope->allocation);
+              idris2_unlock_callback_allocator();
             #else
               (void)scope;
             #endif

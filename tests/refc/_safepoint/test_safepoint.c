@@ -36,8 +36,10 @@
 #define WORKERS 8
 #define CYCLES 10000
 
-/* Workers loop polling.  They never park voluntarily — only via the
- * collector's request.  progress[] increments after each iteration so
+/* Workers poll throughout. A brief sleep between work batches keeps the
+ * test bounded under TSan when eight workers share fewer hardware threads.
+ * A sleeping worker still has to reach a poll to enter a safepoint.
+ * progress[] increments after each iteration so
  * we can verify they make progress between safepoints (not just at the
  * very end).  stop is set by the controller to terminate the workers
  * after the cycles finish. */
@@ -53,12 +55,13 @@ static atomic_int diagnostic_phase = 0;
 #if ATOMIC_INT_LOCK_FREE == 2
 static void report_progress(int sig) {
   (void)sig;
-  char buffer[96];
+  char buffer[128];
   size_t used = 0;
-  const char *labels[] = {"safepoint diagnostic cycle=", " phase="};
+  const char *labels[] = {"safepoint diagnostic cycle=", " phase=", " worker0="};
   int values[] = {atomic_load_explicit(&diagnostic_cycle, memory_order_relaxed),
-                  atomic_load_explicit(&diagnostic_phase, memory_order_relaxed)};
-  for (int field = 0; field < 2; field++) {
+                  atomic_load_explicit(&diagnostic_phase, memory_order_relaxed),
+                  atomic_load_explicit(&progress[0], memory_order_relaxed)};
+  for (size_t field = 0; field < sizeof(values) / sizeof(values[0]); field++) {
     for (const char *p = labels[field]; *p; p++) buffer[used++] = *p;
     char digits[16];
     int n = 0;
@@ -67,16 +70,22 @@ static void report_progress(int sig) {
     while (n) buffer[used++] = digits[--n];
   }
   buffer[used++] = '\n';
-  (void)write(STDERR_FILENO, buffer, used);
+  ssize_t written = write(STDERR_FILENO, buffer, used);
+  (void)written;
 }
 #endif
 
 static void *worker(void *arg) {
   int id = (int)(intptr_t)arg;
   idris2_safepoint_register_mutator();
+  unsigned batch = 0;
   while (atomic_load_explicit(&stop, memory_order_relaxed) == 0) {
     idris2_safepoint_poll();
     atomic_fetch_add_explicit(&progress[id], 1, memory_order_relaxed);
+    if (++batch == 64) {
+      batch = 0;
+      usleep(50);
+    }
   }
   idris2_safepoint_unregister_mutator();
   return NULL;

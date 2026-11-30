@@ -5,6 +5,11 @@
 
 void idris2_missing_ffi(void);
 
+/* Serialize libffi trampoline allocator calls across generated C modules.
+ * The lock must be released before invoking a foreign function or callback. */
+void idris2_lock_callback_allocator(void);
+void idris2_unlock_callback_allocator(void);
+
 #define idris2_isUnique(x) ((x)->header.refCounter == 1)
 void idris2_removeReuseConstructor(Value_Constructor *constr);
 

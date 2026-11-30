@@ -65,6 +65,36 @@ TSan evidence remains separate: neither Linux nor TSan was rerun for this new
 literal-emission change. No x86_64/VPS qualification or compiler-correctness
 proof is implied.
 
+## Scoped callback validation
+
+On macOS arm64, the callback and collector revision `9d3b6e7d` passed all
+51 golden fixtures with a fresh runtime in normal, ASan/UBSan, and
+TSan modes. Each run included the 10,000-cycle, eight-worker standalone
+safepoint probe. Ten additional TSan rounds each passed that probe and
+seven collector, callback, and thread fixtures. The new liveness case
+observed eight finalizer invocations from deep rings while a worker
+waited on a semaphore.
+
+The concurrent callback fixture reproduced a TSan data race in
+`Concurrent_invoke` on the baseline compiler. The revised fixture tests
+concurrent first use, scalar and effectful callbacks, copied string
+arguments and owned string results, and borrowed opaque pointers. It
+also checks the diagnostic for a C-created thread and verifies that
+a no-libffi build links without libffi and rejects callback invocation.
+
+The Linux x86_64 [early candidate run](https://github.com/odunboye/Idris2/actions/runs/46519942185)
+reported a second race during first use of `ffi_closure_alloc` in the system
+libffi. RefC serializes trampoline allocation, preparation, and release
+through one runtime lock across generated modules. The lock is released
+before invoking C or Idris code.
+
+The same run's standalone TSan probe reached its 120-second deadline
+at cycle 4,660. The probe now pauses briefly between batches of worker
+increments to leave CPU time for the controller on oversubscribed
+runners. It retains eight workers, 10,000 cycles, and the same timeout.
+Timeout diagnostics include two time-separated progress samples, and a
+timeout still fails the gate.
+
 ## Repeatable gate
 
 From the fork root, with its compiler and required libraries already built:
