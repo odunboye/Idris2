@@ -62,7 +62,7 @@ hasLevelBound env lower upper =
        all unique (requirementNames (lower, upper))
        then do defs <- get Ctxt
                bounds <- assumptions defs env
-               pure (reaches [lower] bounds)
+               pure (entails bounds lower upper)
        else pure False
   where
     unique : Name -> Bool
@@ -87,15 +87,29 @@ hasLevelBound env lower upper =
       bounds <- assumptions defs rest
       pure (maybe bounds (:: bounds) bound)
 
-    -- Follow assumptions only in their stated direction. Remove the edges
-    -- once visited so repeated assumptions and cycles cannot keep us searching.
-    reaches : List UnivLevel -> List (UnivLevel, UnivLevel) -> Bool
-    reaches [] _ = False
-    reaches (from :: pending) bounds =
-      if from == upper
+    knownBelow : UnivLevel -> UnivLevel -> Bool
+    knownBelow x y = leqUnivLevel x y == Just True
+
+    -- Structural inequalities can link two explicit assumptions. Consume
+    -- each edge once per search, including when the assumptions form a cycle.
+    reaches : UnivLevel -> List UnivLevel -> List (UnivLevel, UnivLevel) -> Bool
+    reaches _ [] _ = False
+    reaches target (from :: pending) bounds =
+      if knownBelow from target
          then True
-         else let (outgoing, remaining) = partition ((== from) . fst) bounds
-              in reaches (map snd outgoing ++ pending) remaining
+         else let (outgoing, remaining) = partition (knownBelow from . fst) bounds
+              in reaches target (map snd outgoing ++ pending) remaining
+
+    -- Decompose the requested inequality without generating additional
+    -- level expressions. Each step removes a constructor from the goal.
+    entails : List (UnivLevel, UnivLevel) -> UnivLevel -> UnivLevel -> Bool
+    entails bounds x y =
+      reaches y [x] bounds ||
+        case (x, y) of
+          (USucc l, USucc r) => entails bounds l r
+          (UMax l r, _) => entails bounds l y && entails bounds r y
+          (_, UMax l r) => entails bounds x l || entails bounds x r
+          _ => False
 
 public export
 data UnifyMode = InLHS

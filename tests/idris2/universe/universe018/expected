@@ -21,11 +21,23 @@ CombinedBoundsRejected:3:1--4:51
  3 | missingFirst : (u, v, w : Level) -> (a : Type (lsuc u)) ->
  4 |                (0 second : LevelLTE v w) -> Type w
 
+Warning: CombinedBoundsRejected.missingJoinEdge was declared but never defined.
+
+CombinedBoundsRejected:26:1--27:52
+ 26 | missingJoinEdge : (u, v, w : Level) -> (a : Type (lmax u v)) ->
+ 27 |                   (0 left : LevelLTE u w) -> Type w
+
 Warning: CombinedBoundsRejected.missingSecond was declared but never defined.
 
 CombinedBoundsRejected:7:1--8:58
  7 | missingSecond : (u, v, w : Level) -> (a : Type (lsuc u)) ->
  8 |                 (0 first : LevelLTE (lsuc u) v) -> Type w
+
+Warning: CombinedBoundsRejected.oneSidedSuccessor was declared but never defined.
+
+CombinedBoundsRejected:30:1--31:55
+ 30 | oneSidedSuccessor : (u, v : Level) -> (a : Type (lsuc u)) ->
+ 31 |                     (0 bound : LevelLTE u v) -> Type v
 
 Warning: CombinedBoundsRejected.reverseEdge was declared but never defined.
 
@@ -103,4 +115,32 @@ CombinedBoundsRejected:24:34--24:38
  23 |               (0 second : LevelLTE v w) -> Type (lsuc u) = Type w
  24 | equalLevels u v w first second = Refl
                                        ^^^^
+
+Error: While processing right hand side of missingJoinEdge. When unifying:
+    Type 0
+and:
+    Type
+Mismatch between: Type 0 and Type.
+
+CombinedBoundsRejected:28:32--28:33
+ 24 | equalLevels u v w first second = Refl
+ 25 |
+ 26 | missingJoinEdge : (u, v, w : Level) -> (a : Type (lmax u v)) ->
+ 27 |                   (0 left : LevelLTE u w) -> Type w
+ 28 | missingJoinEdge u v w a left = a
+                                     ^
+
+Error: While processing right hand side of oneSidedSuccessor. When unifying:
+    Type 1
+and:
+    Type
+Mismatch between: Type 1 and Type.
+
+CombinedBoundsRejected:32:33--32:34
+ 28 | missingJoinEdge u v w a left = a
+ 29 |
+ 30 | oneSidedSuccessor : (u, v : Level) -> (a : Type (lsuc u)) ->
+ 31 |                     (0 bound : LevelLTE u v) -> Type v
+ 32 | oneSidedSuccessor u v a bound = a
+                                      ^
 
