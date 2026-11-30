@@ -103,6 +103,29 @@ expected. The last release of a copied-from closure now runs its
 normal destructor. The unique-owner path still transfers the captures
 to the new closure.
 
+## Native qualification of b74b38b2
+
+The native gates passed on both hosts using fresh runtime archives and source
+headers. The Linux address job also enabled LeakSanitizer.
+
+| Gate | macOS arm64 | Linux x86_64 |
+| --- | --- | --- |
+| Normal | 52/52 | 52/52 |
+| ASan and UBSan | 52/52 | 52/52 |
+| TSan | 52/52 | 52/52 |
+| Extended TSan | 10 rounds, 80 fixture runs | 20 rounds, 160 fixture runs |
+| Standalone safepoints during extended TSan | 10/10 | 20/20 |
+
+The standalone probe performs 10,000 cycles with eight workers. The Linux
+baseline reported 21 timeouts across the full and extended TSan jobs. The
+paced probe passed on the qualified revision with the same deadline and
+invariant checks. A forced short deadline on macOS produced two different
+progress samples and still failed the gate. The native interop demo also ran
+on the qualified macOS compiler.
+
+[Linux qualification on b74b38b2](https://github.com/odunboye/Idris2/actions/runs/46523246067) ·
+[Linux baseline on 60a23b1d](https://github.com/odunboye/Idris2/actions/runs/46515454579)
+
 ## Repeatable gate
 
 From the fork root, with its compiler and required libraries already built:
@@ -177,19 +200,10 @@ warning. In particular, **rebuild/install headers and runtime archives together*
 the small-integer flag layout changed. Tests use fresh artifacts; mixed-version
 installed headers or objects are not safe.
 
-## Remaining release work
+## Additional qualification
 
-- Execute the clean scripted bootstrap and full workflow on GitHub Linux x86_64;
-  local Linux arm64 used equivalent manually staged bootstrap steps.
-- Investigate the old protocol timeout if it recurs using the new diagnostics;
-  extend liveness/stress runs beyond these bounded tests.
-- Audit concurrent libffi CIF initialization, callback entry from foreign OS
-  threads, pointer/string callback return lifetimes and exceptional thread exit.
-- Expand adversarial concurrent resurrection/finalization, deep-graph and array
-  publication coverage; benchmark the collector/locking changes.
-- Review machine-cast/shift/division edge policies across backends. 64-bit string
-  overflow policy was not changed by the narrow modular-cast fix.
-- Cover IPv6 and network zero-length/error paths, Windows and actual cross targets.
-- Integrate newer upstream compiler changes separately, on an integration branch.
-
-No commits, pushes, GitHub dispatches or global host installations were performed.
+The verified native scope covers macOS arm64 and Linux x86_64, including the
+same-thread, call-scoped C callback contract. Windows, real WASM, and
+bare-metal execution require their own gates. Further work includes profiling
+collector overhead, extending deep-graph and blocking workloads, and auditing
+IPv6, zero-length network paths, and cross-backend numeric edge cases.
