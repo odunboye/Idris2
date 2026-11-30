@@ -66,21 +66,29 @@ missingIncremental ttcFile
 -- Infer a bound from a direct projection or a call with a matching declared bound.
 -- Work before installing the claim, so callers only ever see the qualified type.
 inferProjectionBound : {auto c : Ref Ctxt Defs} ->
+                       {auto u : Ref UST UState} ->
+                       {auto s : Ref Syn SyntaxInfo} ->
+                       {auto m : Ref MD Metadata} ->
+                       {auto o : Ref ROpts REPLOpts} ->
                        PDecl -> PDecl -> Core PDecl
 inferProjectionBound claim@(MkWithData cfc
                        (PClaim (MkPClaim qty vis opts ty@(MkWithData tfc (MkPTy names doc original)))))
-                     (MkWithData _ (PDef (MkPatClause fc lhs rhs [] :: clauses))) =
+                     body@(MkWithData _ (PDef (MkPatClause fc lhs rhs [] :: clauses))) =
   case infer original of
     Nothing => pure claim
-    Just (name, (lower, upper), relation, parameterTypes, calls) => do
+    Just (name, (lower, upper), relation, parameterTypes, calls, probe) => do
       defs <- get Ctxt
       resolvedTypes <- traverse (\(n, expected) =>
         case !(lookupCtxtName n (gamma defs)) of
           [(_, _, def)] => pure (fullname def == expected)
           _ => pure False) parameterTypes
       evidenceType <- lookupCtxtExact (builtin "LevelLTE") (gamma defs)
-      matchingCalls <- traverse (matchesBound defs relation) calls
-      if isJust evidenceType && all id resolvedTypes && all id matchingCalls
+      inferred <- if isJust evidenceType && all id resolvedTypes
+                     then if probe
+                             then probeBound relation
+                             else all id <$> traverse (matchesBound defs relation) calls
+                     else pure False
+      if inferred
          then do let evidence = papply fc (PRef fc (builtin "LevelLTE"))
                                    [PBracketed fc lower, PBracketed fc upper]
                  let qualified = appendBound evidence original
@@ -166,7 +174,7 @@ inferProjectionBound claim@(MkWithData cfc
       pure call
     sameProjection _ _ _ _ _ _ = Nothing
 
-    callLevel : List Name -> Term scope -> Core (Maybe UnivLevel)
+    callLevel : {scope : _} -> List Name -> Term scope -> Core (Maybe UnivLevel)
     callLevel mapping (Local _ _ idx _) = pure (UVar <$> head' (drop idx mapping))
     callLevel mapping (App _ (Ref _ _ n) k) =
       do full <- getFullName n
@@ -175,19 +183,23 @@ inferProjectionBound claim@(MkWithData cfc
             else pure Nothing
     callLevel _ _ = pure Nothing
 
-    readBound : List Name -> List Name -> Term scope ->
-                Core (Maybe (UnivLevel, UnivLevel))
-    readBound mapping (arg :: args) (Bind _ _ (Pi _ _ Explicit _) body) =
-      readBound (arg :: mapping) args body
-    readBound mapping [] (Bind _ _ (Pi _ qty AutoImplicit proofTy) _) =
+    readProof : {scope : _} -> List Name -> Term scope -> Core (Maybe (UnivLevel, UnivLevel))
+    readProof mapping proofTy =
       case getFnArgs proofTy of
            (Ref _ _ name, [lower, upper]) =>
-             if isErased qty && !(getFullName name) == builtin "LevelLTE"
+             if !(getFullName name) == builtin "LevelLTE"
                 then do l <- callLevel mapping lower
                         r <- callLevel mapping upper
                         pure ((,) <$> l <*> r)
                 else pure Nothing
            _ => pure Nothing
+
+    readBound : {scope : _} -> List Name -> List Name -> Term scope ->
+                Core (Maybe (UnivLevel, UnivLevel))
+    readBound mapping (arg :: args) (Bind _ _ (Pi _ _ Explicit _) body) =
+      readBound (arg :: mapping) args body
+    readBound mapping [] (Bind _ _ (Pi _ qty AutoImplicit proofTy) _) =
+      if isErased qty then readProof mapping proofTy else pure Nothing
     readBound _ _ _ = pure Nothing
 
     matchesBound : Defs -> (UnivLevel, UnivLevel) -> (Name, List Name) -> Core Bool
@@ -196,13 +208,57 @@ inferProjectionBound claim@(MkWithData cfc
            [(_, _, def)] => pure (!(readBound [] args (type def)) == Just relation)
            _ => pure False
 
+    readGoal : {scope : _} -> List Name -> Term scope -> Core (Maybe (UnivLevel, UnivLevel))
+    readGoal names (Bind _ n (Pi {}) body) = readGoal (n :: names) body
+    readGoal names (Bind _ n (Let {}) body) = readGoal (n :: names) body
+    readGoal names goal = readProof names goal
+
+    isMissingBound : (UnivLevel, UnivLevel) -> Error -> Core Bool
+    isMissingBound relation (InRHS _ _ err) = isMissingBound relation err
+    isMissingBound relation (CantSolveGoal {vars} _ _ _ goal _) =
+      pure (!(readGoal vars goal) == Just relation)
+    isMissingBound _ _ = pure False
+
+    -- Use the same context staging as a failing block, but discard the
+    -- elaborated definitions and metadata on either outcome.
+    probeBound : (UnivLevel, UnivLevel) -> Core Bool
+    probeBound relation = do
+      ust <- get UST
+      syn <- get Syn
+      md <- get MD
+      opts <- get ROpts
+      defs <- branch
+      err <- catch
+        (do traverse_ (\decl => do
+              imp <- desugarDecl [] decl
+              traverse_ (Check.processDecl [] (MkNested []) Env.empty) imp) [claim, body]
+            checkDelayedHoles)
+        (pure . Just)
+      found <- catch (maybe (pure False) (isMissingBound relation) err) (const (pure False))
+      log "unify" 3 "Universe bound probe matched \{show found}: \{show err}"
+      put UST ust
+      put Syn syn
+      put MD md
+      put ROpts opts
+      put Ctxt defs
+      pure found
+
+    -- The initial probe is restricted to a single let binding that
+    -- returns the result of a call on the clause's own parameters.
+    probeBody : PTerm -> Maybe PTerm
+    probeBody (PLet _ _ (PRef _ local) (PImplicit _) value (PRef _ ret) []) =
+      if local == ret && null clauses && null opts then Just value else Nothing
+    probeBody _ = Nothing
+
     infer : PTerm -> Maybe (Name, (PTerm, PTerm), (UnivLevel, UnivLevel),
-                             List (Name, Name), List (Name, List Name))
+                             List (Name, Name), List (Name, List Name), Bool)
     infer signatureTerm = do
       (args, PApp _ (PType _) upper) <- signature signatureTerm | _ => Nothing
       let names = map fst args
       guard (length names == length (nub names))
-      (fname, bindings, projected, call) <- projectClause names lhs rhs
+      let candidate = probeBody rhs
+      (fname, bindings, projected, call) <- projectClause names lhs (fromMaybe rhs candidate)
+      guard (isNothing candidate || (isJust call && names == map snd bindings))
       guard (ty.nameList == [fname])
       PApp _ (PType _) lower <- lookup projected args | _ => Nothing
       (l, lowerBound, lowerLevel) <- level lower
@@ -220,7 +276,8 @@ inferProjectionBound claim@(MkWithData cfc
                                     pure [(boolType, NS (mkNamespace "Prelude.Basics") (UN (Basic "Bool")))]
                         _ => Nothing
       let types = (lt, builtin "Level") :: (rt, builtin "Level") :: selectors
-      pure (fname, (lowerBound, upperBound), (lowerLevel, upperLevel), types, catMaybes (call :: otherCalls))
+      pure (fname, (lowerBound, upperBound), (lowerLevel, upperLevel), types,
+            catMaybes (call :: otherCalls), isJust candidate)
 
     appendBound : PTerm -> PTerm -> PTerm
     appendBound evidence (NewPi (MkWithData pfc (MkPBinderScope binder rest))) =

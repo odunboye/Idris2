@@ -26,3 +26,12 @@ forwardGood = forward lzero (lsuc lzero) (Type 0)
 
 unboundedGood : Type 0
 unboundedGood = stillUnbounded lzero lzero (Type 0)
+
+letGood : Type 1
+letGood = forwardLet lzero (lsuc lzero) (Type 0)
+
+letHigherOrder : Type 1
+letHigherOrder = higherOrder forwardLet
+
+unboundedLetGood : Type 0
+unboundedLetGood = unboundedLet lzero lzero (Type 0)

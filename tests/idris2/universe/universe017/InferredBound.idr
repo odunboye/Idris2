@@ -24,3 +24,11 @@ unbounded u v a = Nat
 export
 stillUnbounded : (u, v : Level) -> (a : Type (lsuc u)) -> Type v
 stillUnbounded u v a = unbounded u v a
+
+export
+forwardLet : (u, v : Level) -> (a : Type (lsuc u)) -> Type v
+forwardLet u v a = let result = manual u v a in result
+
+export
+unboundedLet : (u, v : Level) -> (a : Type (lsuc u)) -> Type v
+unboundedLet u v a = let result = unbounded u v a in result

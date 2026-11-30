@@ -23,3 +23,16 @@ stricter u v a = Nat
 
 wrongBound : (u, v : Level) -> (a : Type (lsuc u)) -> Type v
 wrongBound u v a = stricter u v a
+
+letBad : Type 0
+letBad = forwardLet lzero lzero (Type 0)
+
+letEscape : (u, v : Level) -> (a : Type (lsuc u)) -> Type v
+letEscape = forwardLet
+
+needsVoid : (u, v : Level) -> (a : Type (lsuc u)) ->
+            {auto 0 missing : Void} -> Type v
+needsVoid u v a = Nat
+
+otherGoal : (u, v : Level) -> (a : Type (lsuc u)) -> Type v
+otherGoal u v a = let result = needsVoid u v a in result
