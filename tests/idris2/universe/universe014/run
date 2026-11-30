@@ -5,3 +5,4 @@ check BareType.idr
 check RigidLevel.idr
 check UniverseEquality.idr
 check InferredLevel.idr
+idris2 --check LevelScope.idr

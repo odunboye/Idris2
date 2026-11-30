@@ -125,21 +125,32 @@ insertImpLam env tm _ = pure tm
 
 -- Convert a surface-syntax level expression into a UnivLevel.
 -- Handles: lzero, lsuc e, lmax a b, numeric literals, and name variables.
-rawImpToUnivLevel : RawImp -> Maybe UnivLevel
-rawImpToUnivLevel (IVar _ n)
-    = case nameRoot n of
-        "lzero" => Just UZero
-        _       => Just (UVar n)
-rawImpToUnivLevel (IApp _ (IVar _ fn) arg)
+rawImpToUnivLevel : {vars : _} -> {auto c : Ref Ctxt Defs} ->
+                    Env Term vars -> RawImp -> Core (Maybe UnivLevel)
+rawImpToUnivLevel env (IVar fc n)
+    = case defined n env of
+           Just (MkIsDefined _ p) =>
+             do defs <- get Ctxt
+                if !(isLevelType !(nf defs env (binderType (getBinder p env))))
+                   then pure (Just (UVar (nameAt p)))
+                   else throw (GenericMsg fc "Universe level variable \{show n} must have type Level")
+           Nothing =>
+             if nameRoot n == "lzero"
+                then pure (Just UZero)
+                else undefinedName fc n
+rawImpToUnivLevel env (IApp _ (IVar _ fn) arg)
     = case nameRoot fn of
-        "lsuc" => USucc <$> rawImpToUnivLevel arg
-        _      => Nothing
-rawImpToUnivLevel (IApp _ (IApp _ (IVar _ fn) a) b)
+        "lsuc" => map (map USucc) (rawImpToUnivLevel env arg)
+        _      => pure Nothing
+rawImpToUnivLevel env (IApp _ (IApp _ (IVar _ fn) a) b)
     = case nameRoot fn of
-        "lmax" => [| UMax (rawImpToUnivLevel a) (rawImpToUnivLevel b) |]
-        _      => Nothing
-rawImpToUnivLevel (IPrimVal _ (BI n)) = Just (natToLevel (integerToNat n))
-rawImpToUnivLevel _ = Nothing
+        "lmax" => do l <- rawImpToUnivLevel env a
+                     r <- rawImpToUnivLevel env b
+                     pure (UMax <$> l <*> r)
+        _      => pure Nothing
+rawImpToUnivLevel _ (IPrimVal _ (BI n)) =
+  pure (Just (natToLevel (integerToNat n)))
+rawImpToUnivLevel _ _ = pure Nothing
 
 -- Main driver for checking terms, after implicits have been added.
 -- Implements 'checkImp' in TTImp.Elab.Check
@@ -288,7 +299,7 @@ checkTerm rig elabinfo nest env (IType fc (Just k)) exp
            Nothing => pure ()
          checkExp rig elabinfo env fc (TType fc u) (gType fc (USucc u)) exp
 checkTerm rig elabinfo nest env (ITypeLevel fc expr) exp
-    = case rawImpToUnivLevel expr of
+    = case !(rawImpToUnivLevel env expr) of
         Just ul => checkExp rig elabinfo env fc (TType fc ul) (gType fc (USucc ul)) exp
         Nothing => throw (GenericMsg fc
             "Universe level must be built from lzero, lsuc, lmax, or a level variable")

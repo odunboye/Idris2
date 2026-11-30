@@ -271,17 +271,15 @@ isHole : NF vars -> Bool
 isHole (NApp _ (NMeta {}) _) = True
 isHole _ = False
 
--- Check if a closure evaluates to the Level type.
--- We resolve the name to its full name to handle resolved/unresolved forms.
+-- Also recognise the Level type defined in legacy modules without Prelude.
+export
+isLevelType : {auto c : Ref Ctxt Defs} -> NF vars -> Core Bool
+isLevelType (NTCon _ n _ _) = pure (nameRoot !(toFullNames n) == "Level")
+isLevelType _ = pure False
+
 isLevelClosureFull : {vars : _} -> {auto c : Ref Ctxt Defs} ->
                      Defs -> Closure vars -> Core Bool
-isLevelClosureFull defs cl
-    = do nf <- evalClosure defs cl
-         case nf of
-           NTCon _ n _ _ => do
-             fn <- toFullNames n
-             pure (nameRoot fn == "Level")
-           _ => pure False
+isLevelClosureFull defs cl = isLevelType !(evalClosure defs cl)
 
 -- Read a checked Level argument. Evaluating it also handles aliases and
 -- expressions such as lsuc lzero.
