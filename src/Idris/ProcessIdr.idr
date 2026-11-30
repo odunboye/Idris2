@@ -63,23 +63,24 @@ missingIncremental ttcFile
                   pure False)
           (\error => pure False)
 
--- Infer a bound when all clauses project the same type-valued parameter.
+-- Infer a bound from a direct projection or a call with a matching declared bound.
 -- Work before installing the claim, so callers only ever see the qualified type.
 inferProjectionBound : {auto c : Ref Ctxt Defs} ->
                        PDecl -> PDecl -> Core PDecl
 inferProjectionBound claim@(MkWithData cfc
                        (PClaim (MkPClaim qty vis opts ty@(MkWithData tfc (MkPTy names doc original)))))
-                     (MkWithData _ (PDef (MkPatClause fc lhs (PRef _ result) [] :: clauses))) =
+                     (MkWithData _ (PDef (MkPatClause fc lhs rhs [] :: clauses))) =
   case infer original of
     Nothing => pure claim
-    Just (name, lower, upper, parameterTypes) => do
+    Just (name, (lower, upper), relation, parameterTypes, calls) => do
       defs <- get Ctxt
       resolvedTypes <- traverse (\(n, expected) =>
         case !(lookupCtxtName n (gamma defs)) of
           [(_, _, def)] => pure (fullname def == expected)
           _ => pure False) parameterTypes
       evidenceType <- lookupCtxtExact (builtin "LevelLTE") (gamma defs)
-      if isJust evidenceType && all id resolvedTypes
+      matchingCalls <- traverse (matchesBound defs relation) calls
+      if isJust evidenceType && all id resolvedTypes && all id matchingCalls
          then do let evidence = papply fc (PRef fc (builtin "LevelLTE"))
                                    [PBracketed fc lower, PBracketed fc upper]
                  let qualified = appendBound evidence original
@@ -109,13 +110,13 @@ inferProjectionBound claim@(MkWithData cfc
     signature (PPi {}) = Nothing
     signature out = Just ([], out)
 
-    level : PTerm -> Maybe (Name, PTerm)
-    level tm@(PRef _ n) = Just (n, tm)
+    level : PTerm -> Maybe (Name, PTerm, UnivLevel)
+    level tm@(PRef _ n) = Just (n, tm, UVar n)
     level (PBracketed _ tm) = level tm
     level (PApp loc (PRef _ n) arg) =
       if n == UN (Basic "lsuc") || n == builtin "lsuc"
-         then do (root, checked) <- level arg
-                 pure (root, PApp loc (PRef loc (builtin "lsuc")) checked)
+         then do (root, checked, expr) <- level arg
+                 pure (root, PApp loc (PRef loc (builtin "lsuc")) checked, USucc expr)
          else Nothing
     level _ = Nothing
 
@@ -143,28 +144,72 @@ inferProjectionBound claim@(MkWithData cfc
            Just pat => variable pat && (pat == levelParam || not (pat `elem` names))
            Nothing => False
 
-    sameProjection : Name -> List Name -> Name -> Name -> Name -> PClause -> Bool
-    sameProjection fn names parameter l r (MkPatClause _ lhs (PRef _ rhs) []) =
-      case project names lhs rhs of
-           Just (name, bindings, projected) =>
-             name == fn && projected == parameter &&
-             preservesLevel names bindings l && preservesLevel names bindings r
-           _ => False
-    sameProjection _ _ _ _ _ _ = False
+    projectClause : List Name -> PTerm -> PTerm ->
+                    Maybe (Name, List (Name, Name), Name, Maybe (Name, List Name))
+    projectClause names lhs (PRef _ result) =
+      do (fn, bindings, projected) <- project names lhs result
+         pure (fn, bindings, projected, Nothing)
+    projectClause names lhs body =
+      do (helper, actual) <- arguments body []
+         [_, _, result] <- pure actual | _ => Nothing
+         (fn, bindings, projected) <- project names lhs result
+         guard (helper /= fn && not (helper `elem` map snd bindings))
+         formal <- traverse (\arg => lookup arg (map (\(x, y) => (y, x)) bindings)) actual
+         pure (fn, bindings, projected, Just (helper, formal))
 
-    infer : PTerm -> Maybe (Name, PTerm, PTerm, List (Name, Name))
+    sameProjection : Name -> List Name -> Name -> Name -> Name -> PClause ->
+                     Maybe (Maybe (Name, List Name))
+    sameProjection fn names parameter l r (MkPatClause _ lhs body []) = do
+      (name, bindings, projected, call) <- projectClause names lhs body
+      guard (name == fn && projected == parameter &&
+             preservesLevel names bindings l && preservesLevel names bindings r)
+      pure call
+    sameProjection _ _ _ _ _ _ = Nothing
+
+    callLevel : List Name -> Term scope -> Core (Maybe UnivLevel)
+    callLevel mapping (Local _ _ idx _) = pure (UVar <$> head' (drop idx mapping))
+    callLevel mapping (App _ (Ref _ _ n) k) =
+      do full <- getFullName n
+         if full == builtin "lsuc" || full == builtin "LSuc"
+            then map (map USucc) (callLevel mapping k)
+            else pure Nothing
+    callLevel _ _ = pure Nothing
+
+    readBound : List Name -> List Name -> Term scope ->
+                Core (Maybe (UnivLevel, UnivLevel))
+    readBound mapping (arg :: args) (Bind _ _ (Pi _ _ Explicit _) body) =
+      readBound (arg :: mapping) args body
+    readBound mapping [] (Bind _ _ (Pi _ qty AutoImplicit proofTy) _) =
+      case getFnArgs proofTy of
+           (Ref _ _ name, [lower, upper]) =>
+             if isErased qty && !(getFullName name) == builtin "LevelLTE"
+                then do l <- callLevel mapping lower
+                        r <- callLevel mapping upper
+                        pure ((,) <$> l <*> r)
+                else pure Nothing
+           _ => pure Nothing
+    readBound _ _ _ = pure Nothing
+
+    matchesBound : Defs -> (UnivLevel, UnivLevel) -> (Name, List Name) -> Core Bool
+    matchesBound defs relation (helper, args) =
+      case !(lookupCtxtName helper (gamma defs)) of
+           [(_, _, def)] => pure (!(readBound [] args (type def)) == Just relation)
+           _ => pure False
+
+    infer : PTerm -> Maybe (Name, (PTerm, PTerm), (UnivLevel, UnivLevel),
+                             List (Name, Name), List (Name, List Name))
     infer signatureTerm = do
       (args, PApp _ (PType _) upper) <- signature signatureTerm | _ => Nothing
       let names = map fst args
       guard (length names == length (nub names))
-      (fname, bindings, projected) <- project names lhs result
+      (fname, bindings, projected, call) <- projectClause names lhs rhs
       guard (ty.nameList == [fname])
       PApp _ (PType _) lower <- lookup projected args | _ => Nothing
-      (l, lowerBound) <- level lower
-      (r, upperBound) <- level upper
+      (l, lowerBound, lowerLevel) <- level lower
+      (r, upperBound, upperLevel) <- level upper
       -- Distinct parameters can satisfy a finite successor bound.
       guard (l /= r && preservesLevel names bindings l && preservesLevel names bindings r)
-      guard (all (sameProjection fname names projected l r) clauses)
+      otherCalls <- traverse (sameProjection fname names projected l r) clauses
       lt <- levelType args l
       rt <- levelType args r
       -- Permit one Boolean selector. Other arguments might already carry
@@ -174,7 +219,8 @@ inferProjectionBound claim@(MkWithData cfc
                         [sel] => do boolType <- levelType args sel
                                     pure [(boolType, NS (mkNamespace "Prelude.Basics") (UN (Basic "Bool")))]
                         _ => Nothing
-      pure (fname, lowerBound, upperBound, (lt, builtin "Level") :: (rt, builtin "Level") :: selectors)
+      let types = (lt, builtin "Level") :: (rt, builtin "Level") :: selectors
+      pure (fname, (lowerBound, upperBound), (lowerLevel, upperLevel), types, catMaybes (call :: otherCalls))
 
     appendBound : PTerm -> PTerm -> PTerm
     appendBound evidence (NewPi (MkWithData pfc (MkPBinderScope binder rest))) =

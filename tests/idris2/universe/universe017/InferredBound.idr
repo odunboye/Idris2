@@ -13,3 +13,14 @@ export
 manual : (u, v : Level) -> (a : Type (lsuc u)) ->
          {auto 0 bound : LevelLTE (lsuc u) v} -> Type v
 manual lower upper value = value
+
+export
+forward : (u, v : Level) -> (a : Type (lsuc u)) -> Type v
+forward lower upper value = manual lower upper value
+
+unbounded : (u, v : Level) -> (a : Type (lsuc u)) -> Type v
+unbounded u v a = Nat
+
+export
+stillUnbounded : (u, v : Level) -> (a : Type (lsuc u)) -> Type v
+stillUnbounded u v a = unbounded u v a

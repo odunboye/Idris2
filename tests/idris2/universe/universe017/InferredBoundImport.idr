@@ -20,3 +20,9 @@ branchFalse = widenBy False lzero (lsuc lzero) (Type 0)
 
 manualGood : Type 1
 manualGood = manual lzero (lsuc lzero) (Type 0)
+
+forwardGood : Type 1
+forwardGood = forward lzero (lsuc lzero) (Type 0)
+
+unboundedGood : Type 0
+unboundedGood = stillUnbounded lzero lzero (Type 0)

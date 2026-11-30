@@ -19,6 +19,16 @@ InferredBound:9:1--9:39
  9 | widenBy True lower upper value = value
      ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
 
+Warning: Inferred universe bound in forward: ( u, v: Level) -> ( a: Type (lsuc u)) -> {auto 0 {universeBound:1} : Builtin.LevelLTE (Builtin.lsuc u) (v)} -> Type v
+
+InferredBound:19:1--19:53
+ 15 | manual lower upper value = value
+ 16 |
+ 17 | export
+ 18 | forward : (u, v : Level) -> (a : Type (lsuc u)) -> Type v
+ 19 | forward lower upper value = manual lower upper value
+      ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
 2/2: Building InferredBoundImport (InferredBoundImport.idr)
 2/2: Building InferredBoundRejected (InferredBoundRejected.idr)
 Warning: InferredBoundRejected.bad was declared but never defined.
@@ -60,6 +70,26 @@ InferredBoundRejected:8:1--8:57
  7 |
  8 | escape : (u, v : Level) -> (a : Type (lsuc u)) -> Type v
      ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+Warning: InferredBoundRejected.forwardBad was declared but never defined.
+
+InferredBoundRejected:17:1--17:20
+ 13 |
+ 14 | branchBad : Type 0
+ 15 | branchBad = widenBy False lzero lzero (Type 0)
+ 16 |
+ 17 | forwardBad : Type 0
+      ^^^^^^^^^^^^^^^^^^^
+
+Warning: InferredBoundRejected.wrongBound was declared but never defined.
+
+InferredBoundRejected:24:1--24:61
+ 20 | stricter : (u, v : Level) -> (a : Type (lsuc u)) ->
+ 21 |            {auto 0 bound : LevelLTE (lsuc (lsuc u)) v} -> Type v
+ 22 | stricter u v a = Nat
+ 23 |
+ 24 | wrongBound : (u, v : Level) -> (a : Type (lsuc u)) -> Type v
+      ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
 
 Error: While processing right hand side of bad. Can't find an implementation for LevelLTE (LSuc LZero) LZero.
 
@@ -108,4 +138,24 @@ InferredBoundRejected:15:13--15:47
  14 | branchBad : Type 0
  15 | branchBad = widenBy False lzero lzero (Type 0)
                   ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+Error: While processing right hand side of forwardBad. Can't find an implementation for LevelLTE (LSuc LZero) LZero.
+
+InferredBoundRejected:18:14--18:42
+ 14 | branchBad : Type 0
+ 15 | branchBad = widenBy False lzero lzero (Type 0)
+ 16 |
+ 17 | forwardBad : Type 0
+ 18 | forwardBad = forward lzero lzero (Type 0)
+                   ^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+Error: While processing right hand side of wrongBound. Can't find an implementation for LevelLTE (LSuc (LSuc u)) v.
+
+InferredBoundRejected:25:20--25:34
+ 21 |            {auto 0 bound : LevelLTE (lsuc (lsuc u)) v} -> Type v
+ 22 | stricter u v a = Nat
+ 23 |
+ 24 | wrongBound : (u, v : Level) -> (a : Type (lsuc u)) -> Type v
+ 25 | wrongBound u v a = stricter u v a
+                         ^^^^^^^^^^^^^^
 
