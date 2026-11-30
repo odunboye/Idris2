@@ -108,6 +108,12 @@ data UnivLevel : Type where
   ||| The ground level:  0
   UZero : UnivLevel
 
+-- A reference checked before its definition was available. The mapping
+-- connects the callee's declared parameters to the levels at this call.
+public export
+UnivCall : Type
+UnivCall = (Name, List (Name, UnivLevel))
+
 %name UnivLevel ul
 
 public export
@@ -376,6 +382,15 @@ getFnArgs tm = getFA [] tm
     getFA : List (Term vars) -> Term vars ->
             (Term vars, List (Term vars))
     getFA args (App _ f a) = getFA (a :: args) f
+    getFA args tm = (tm, args)
+
+export
+getFnArgsWithFC : Term vars -> (Term vars, List (FC, Term vars))
+getFnArgsWithFC tm = getFA [] tm
+  where
+    getFA : List (FC, Term vars) -> Term vars ->
+            (Term vars, List (FC, Term vars))
+    getFA args (App fc f a) = getFA ((fc, a) :: args) f
     getFA args tm = (tm, args)
 
 export

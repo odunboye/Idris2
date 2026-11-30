@@ -1,5 +1,6 @@
 #include "threads.h"
 #include "refc_util.h"
+#include "safepoint.h"
 
 #include <string.h>
 
@@ -12,9 +13,18 @@
  * argument (the RealWorld token, always NULL in RefC) and returns unit.
  * We apply it, run the trampoline to force any thunks, then drop the result
  * and clean up.
+ *
+ * Safepoint registration: register the new thread as a mutator before
+ * touching any heap.  Unregistration is automatic via the
+ * pthread_key_t destructor inside safepoint.c, which runs even if the
+ * closure aborts.  We still call unregister explicitly at the bottom
+ * for fast resource release on normal exit; the destructor's
+ * already-unregistered check makes a duplicate call cheap.
  */
 static void *refc_thread_entry(void *arg) {
   Value_Closure *fct = (Value_Closure *)arg;
+
+  idris2_safepoint_register_mutator();
 
   /* Apply the closure to the world token (NULL).
    * idris2_apply_closure already trampolines the result, and
@@ -24,6 +34,7 @@ static void *refc_thread_entry(void *arg) {
   Value *result = idris2_apply_closure((Value *)fct, NULL);
   idris2_removeReference(result);
 
+  idris2_safepoint_unregister_mutator();
   return NULL;
 }
 
@@ -59,7 +70,9 @@ Value *refc_fork(Value_Closure *fct) {
  */
 Value *refc_threadWait(Value *threadID) {
   Value_Thread *t = (Value_Thread *)threadID;
+  idris2_safepoint_park_for_blocking();
   int r = pthread_join(t->thread, NULL);
+  idris2_safepoint_unpark_after_blocking();
   IDRIS2_REFC_VERIFY(!r, "pthread_join failed: %s", strerror(r));
   return NULL;
 }

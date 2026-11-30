@@ -23,6 +23,7 @@ import Core.Unify
 
 import Parser.Unlit
 
+import TTImp.Elab.App
 import TTImp.Elab.Check
 import TTImp.ProcessDecls
 import TTImp.ProcessDecls.Totality
@@ -237,7 +238,8 @@ applyImportSpec imp
                             Nothing => pure ()
                             Just aliasName =>
                                  do let aliasFull = NS targetNS aliasName
-                                    addContextAlias aliasFull fullName
+                                    addContextDirectAlias aliasFull fullName
+                                    hide (loc imp) fullName
 
 readImport : {auto c : Ref Ctxt Defs} ->
              {auto u : Ref UST UState} ->
@@ -509,7 +511,10 @@ processMod sourceFileName ttcFileName msg sourcecode origin
                     checkNeverDefined
                 totErrs <- logTime 3 ("Totality check overall")
                             getTotalityErrors
-                let errs = errs ++ totErrs
+                univErrs <- if isNil errs
+                               then validateUniverseCalls
+                               else pure []
+                let errs = errs ++ totErrs ++ univErrs
 --                 coreLift $ gc
 
                 when (isNil errs) $

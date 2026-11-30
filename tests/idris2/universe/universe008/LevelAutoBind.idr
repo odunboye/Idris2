@@ -16,9 +16,11 @@ wrapAtZero = MkWrap {l = lzero} {a = Nat} 0
 wrapAtOne : Wrap (lsuc lzero) Type
 wrapAtOne = MkWrap {l = lsuc lzero} {a = Type lzero} Nat
 
--- lmax in type position: must refer to the global function.
-wrapAtMax : (l1, l2 : Level) -> Type (lmax l1 l2) -> Wrap (lmax l1 l2) (Type (lmax l1 l2))
-wrapAtMax l1 l2 a = MkWrap {l = lmax l1 l2} {a = Type (lmax l1 l2)} a
+-- lmax in type position must refer to the global function. The universe
+-- passed as a type argument lives one level above its own level.
+wrapAtMax : (l1, l2 : Level) -> Type (lmax l1 l2) ->
+            Wrap (lsuc (lmax l1 l2)) (Type (lmax l1 l2))
+wrapAtMax l1 l2 a = MkWrap {l = lsuc (lmax l1 l2)} {a = Type (lmax l1 l2)} a
 
 -- Confirm that the wrapped values have the expected monomorphic types
 -- (not `{lzero : Level} -> Wrap lzero Nat`, etc.)

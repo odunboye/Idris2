@@ -13,6 +13,9 @@ typedef struct registry_entry {
   struct registry_entry *next;
 } registry_entry_t;
 
+/* No lock needed: the codegen emits all idris2_register_struct calls inside
+ * __attribute__((constructor)) functions, which run before main() and therefore
+ * before any thread is spawned.  The registry is read-only after that point. */
 static registry_entry_t *idris2_struct_registry = NULL;
 
 void idris2_register_struct(idris2_struct_t *desc) {
@@ -71,9 +74,11 @@ static Value *idris2_struct_get_field(idris2_struct_t *desc, void *ptr,
       return (Value *)idris2_makePointer(*(void **)base);
     }
   }
-  fprintf(stderr, "ERROR: prim__getField: unknown field '%s' in struct '%s'\n",
-          fname, desc->name);
-  exit(1);
+  /* Use IDRIS2_REFC_VERIFY so the failure honours IDRIS2_NO_STDIO and
+   * IDRIS2_ABORT hooks instead of writing to stderr / calling exit directly. */
+  IDRIS2_REFC_VERIFY(0, "prim__getField: unknown field '%s' in struct '%s'",
+                     fname, desc->name);
+  return NULL; /* unreachable */
 }
 
 static void idris2_struct_set_field(idris2_struct_t *desc, void *ptr,
@@ -123,9 +128,9 @@ static void idris2_struct_set_field(idris2_struct_t *desc, void *ptr,
       return;
     }
   }
-  fprintf(stderr, "ERROR: prim__setField: unknown field '%s' in struct '%s'\n",
-          fname, desc->name);
-  exit(1);
+  /* See idris2_struct_get_field: honour IDRIS2_NO_STDIO / IDRIS2_ABORT hooks. */
+  IDRIS2_REFC_VERIFY(0, "prim__setField: unknown field '%s' in struct '%s'",
+                     fname, desc->name);
 }
 
 /* -----------------------------------------------------------------------
@@ -146,7 +151,13 @@ Value *idris2_prim__getField(Value *struct_name, Value *IDRIS2_UNUSED _e1,
   void *raw = ((Value_Pointer *)struct_ptr)->p;
   idris2_struct_t *desc = idris2_find_struct(sname);
   IDRIS2_REFC_VERIFY(desc, "prim__getField: unknown struct '%s'", sname);
-  return idris2_struct_get_field(desc, raw, fname);
+  Value *result = idris2_struct_get_field(desc, raw, fname);
+  /* callee-consumes convention: release the Value wrappers now that we've
+   * extracted the raw pointers and built the result. */
+  idris2_removeReference(struct_name);
+  idris2_removeReference(field_name);
+  idris2_removeReference(struct_ptr);
+  return result;
 }
 
 Value *idris2_prim__setField(Value *struct_name, Value *IDRIS2_UNUSED _e1,
@@ -159,6 +170,12 @@ Value *idris2_prim__setField(Value *struct_name, Value *IDRIS2_UNUSED _e1,
   idris2_struct_t *desc = idris2_find_struct(sname);
   IDRIS2_REFC_VERIFY(desc, "prim__setField: unknown struct '%s'", sname);
   idris2_struct_set_field(desc, raw, fname, val);
+  /* callee-consumes convention: release all transferred Value wrappers.
+   * set_field has already extracted the inner C value from val. */
+  idris2_removeReference(struct_name);
+  idris2_removeReference(field_name);
+  idris2_removeReference(struct_ptr);
+  idris2_removeReference(val);
   return NULL;
 }
 #pragma GCC diagnostic pop

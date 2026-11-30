@@ -1,0 +1,57 @@
+name: RefC runtime validation
+
+on:
+  workflow_dispatch:
+  pull_request:
+    paths:
+      - 'src/Compiler/RefC/**'
+      - 'bootstrap-stage2.sh'
+      - 'support/**'
+      - 'libs/base/Data/Buffer.idr'
+      - 'libs/prelude/Prelude/Types.idr'
+      - 'libs/network/Network/FFI.idr'
+      - 'tests/refc/**'
+      - '.github/workflows/ci-refc-validation.yml'
+
+permissions:
+  contents: read
+
+jobs:
+  native-linux:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        sanitizer: [none, address, thread]
+    env:
+      SCHEME: scheme
+      IDRIS2_CG: chez
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y chezscheme libgmp-dev libffi-dev python3
+      - name: Bootstrap fork compiler and RefC prerequisite libraries
+        id: bootstrap
+        run: sh tests/refc/bootstrap-ci.sh
+      - name: Validate fresh runtime
+        shell: bash
+        run: |
+          set -o pipefail
+          export IDRIS2_PREFIX="$PWD/bootstrap-build" IDRIS2_DATA="$PWD/support"
+          python3 tests/refc/validate.py --all --sanitizer '${{ matrix.sanitizer }}' --instrument-dependencies 2>&1 | tee refc-validation.log
+      - name: Extended concurrent collector stress
+        if: always() && matrix.sanitizer == 'thread' && steps.bootstrap.outcome == 'success'
+        shell: bash
+        run: |
+          set -o pipefail
+          export IDRIS2_PREFIX="$PWD/bootstrap-build" IDRIS2_DATA="$PWD/support"
+          python3 tests/refc/validate.py --sanitizer thread --instrument-dependencies --repeat 20 ioref-race cycle-finalizer concurrency threads cycle_stress 2>&1 | tee -a refc-validation.log
+      - name: Preserve validation log
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: refc-${{ matrix.sanitizer }}
+          path: refc-validation.log

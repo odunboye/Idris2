@@ -117,6 +117,7 @@ isBaremetalTarget directives = do
 
 -- True when -DIDRIS2_NO_GMP should be added to the compile command.
 -- Activated by --directive no-gmp, WASM/bare-metal targets, or env var.
+export
 needsNoGmp : List String -> IO Bool
 needsNoGmp directives = do
     wasm      <- isWasmTarget directives
@@ -125,6 +126,7 @@ needsNoGmp directives = do
     pure $ wasm || baremetal || elem "no-gmp" directives || isJust env
 
 -- True when libffi should be omitted from the link.
+export
 needsNoFfi : List String -> IO Bool
 needsNoFfi directives = do
     wasm      <- isWasmTarget directives

@@ -15,6 +15,7 @@ import Core.TTC
 
 import Data.IOArray
 import Data.String as String
+import Data.SortedSet
 import Libraries.Data.NameMap
 import Libraries.Data.NatSet
 import Libraries.Data.WithDefault
@@ -26,6 +27,10 @@ import System.File
 import System.Info
 
 %default covering
+
+||| Tag to indicate if the compiler needs to stop execution immediately
+public export
+data ControlFlow = Continue | Abort
 
 ||| Generic interface to some code generator
 public export
@@ -148,7 +153,7 @@ getMinimalDef (Coded ns bin)
              = MkGlobalDef fc name (Erased fc Placeholder) NatSet.empty NatSet.empty NatSet.empty NatSet.empty mul
                            Scope.empty (specified Public) (MkTotality Unchecked IsCovering) False
                            [] Nothing refsR False False True
-                           None cdef Nothing [] Nothing []
+                           None cdef Nothing [] Nothing [] [] []
          pure (def, Just (ns, bin))
 
 -- ||| Recursively get all calls in a function definition
@@ -243,7 +248,7 @@ addForeignImpl n
     = do defs <- get Ctxt
          Just def <- lookupCtxtExact n (gamma defs)        | Nothing => pure ()
          let Just (MkForeign cs atys retty) = compexpr def | _ => pure ()
-         let xs = map snd $ filter (\x => fst x == n) defs.options.foreignImpl
+         let xs = map snd $ filter (\x => fst x == n) $ Prelude.toList defs.options.foreignImpl
          setCompiled n (MkForeign (xs ++ cs) atys retty)
 
 -- Get the names of the functions we're exporting to the given back end, and

@@ -51,6 +51,16 @@ idris2docs_venv
 .vscode/*
 # JetBrains IDEs
 .idea/
+# Zed editor
+.zed/
+# Gram editor
+.gram/
 
 # macOS
 .DS_Store
+
+# Benchmark build artifacts
+support/refc/bench_removeref_threads
+support/refc/bench_removeref_nothreads
+support/refc/_bench_nt/
+bench/build/

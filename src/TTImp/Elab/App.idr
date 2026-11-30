@@ -19,6 +19,7 @@ import Data.Maybe
 import Data.SortedMap
 
 import Libraries.Data.List.Extra
+import Libraries.Data.NameMap
 import Libraries.Data.NatSet
 import Libraries.Data.VarSet
 import Libraries.Data.WithDefault
@@ -40,27 +41,71 @@ onLHS : ElabMode -> Bool
 onLHS (InLHS _) = True
 onLHS _ = False
 
--- Replace every UVar name in a closed term with a fresh per-call-site UVar.
--- This gives each call site independent universe metavariables, enabling
--- universe polymorphism: e.g. `myId` can be instantiated at different levels
--- at different call sites without the solver forcing them to agree.
--- The same old UVar name maps to the same new UVar within one instantiation,
--- preserving internal consistency of the type.
--- Freshen universe variables in a type for a new call site.
--- If the definition has stored univParams, use those; otherwise fall back
--- to scanning the term for UVar names.
+-- Share one fresh substitution between the type, requirements and any
+-- calls whose callee had only been declared when the body was checked.
 freshenUVars : {auto c : Ref Ctxt Defs} ->
                {auto u : Ref UST UState} ->
-               FC -> (storedUParams : List Name) -> Term [] -> Core (Term [])
-freshenUVars fc storedUParams tm =
-    let names = case storedUParams of
-                  [] => nub (collectUVarNamesInTerm tm)
-                  ps => ps
-    in case names of
-      []    => pure tm   -- no UVars: nothing to do
-      _     => do
-        pairs <- traverse (\n => map (n,) (uniVar fc)) names
-        pure (substUnivVarsInTerm (fromList pairs) tm)
+               FC -> (defining : Name) -> GlobalDef -> Core (Term [])
+freshenUVars fc owner def =
+  do subst <- instantiate [] def []
+     pure (substUnivVarsInTerm subst (type def))
+  where
+    instantiate : List Name -> GlobalDef -> List (Name, UnivLevel) ->
+                  Core (SortedMap Name UnivLevel)
+    instantiate seen target supplied =
+      do let params = case univParams target of
+                           [] => collectUVarNamesInTerm (type target)
+                           ps => ps
+         let requirements = univRequirements target
+         let calls = univCalls target
+         let names = nub (params ++ concatMap requirementNames requirements ++
+                          concatMap callLevelNames calls)
+         pairs <- traverse (\n => map (n,) (uniVar fc))
+                           (filter (\n => isNothing (lookup n supplied)) names)
+         let subst = fromList (supplied ++ pairs)
+         traverse_ (\(l, r) => addUnivConstraint
+                                 (substUnivLevel subst l) (substUnivLevel subst r))
+                   requirements
+         case definition target of
+              None => when (fullname target /= owner && not (isNil params)) $
+                        update UST { univCalls $=
+                          ((fullname target, map (\n => (n, substUnivLevel subst (UVar n))) params) ::) }
+              _ => pure ()
+         let visited = fullname target :: seen
+         traverse_ (\(callee, args) =>
+           unless (callee `elem` visited) $ do
+             defs <- get Ctxt
+             Just gdef <- lookupCtxtExact callee (gamma defs)
+               | Nothing => undefinedName fc callee
+             ignore $ instantiate visited gdef (map (map (substUnivLevel subst)) args)) calls
+         pure subst
+
+-- Recheck bodies that called a forward declaration before writing the
+-- module. This catches ground calls made before the callee was checked.
+export
+validateUniverseCalls : {auto c : Ref Ctxt Defs} -> {auto u : Ref UST UState} ->
+                        Core (List Error)
+validateUniverseCalls =
+  do defs <- get Ctxt
+     map catMaybes $ traverse validate (NameMap.keys (toSave defs))
+  where
+    validate : Name -> Core (Maybe Error)
+    validate n =
+      do defs <- get Ctxt
+         Just def <- lookupCtxtExact n (gamma defs) | Nothing => pure Nothing
+         if isNil (univCalls def)
+            then pure Nothing
+            else do defs <- branch
+                    ust <- get UST
+                    update UST { univConstraints := [], univArguments := [], univCalls := [] }
+                    res <- catch
+                      (do ignore $ freshenUVars (location def) n def
+                          ignore $ solveUnivConstraints (location def)
+                          pure Nothing)
+                      (pure . Just . InRHS (location def) n)
+                    put UST ust
+                    put Ctxt defs
+                    pure res
 
 -- Get the type of a variable, assuming we haven't found it in the nested
 -- names. Look in the Env first, then the global context.
@@ -80,7 +125,7 @@ getNameType elabMode rigc env fc x
                  let binder = getBinder lv env
                  let bty = binderType binder
                  case binder of
-                   Pi _ _ Irrelevant _ => throw (IrrelevantUsed fc x)
+                   Pi _ _ Irrelevant _ => pure () -- checked by LinearCheck with proper erase flag
                    _ => pure ()
 
                  log "metadata.names" 7 $ "getNameType is adding ↓"
@@ -119,7 +164,10 @@ getNameType elabMode rigc env fc x
                        $ "getNameType is adding " ++ show decor ++ ": " ++ show def.fullname
                      addSemanticDecorations [(nfc, decor, Just def.fullname)]
 
-                 freshTy <- freshenUVars fc (univParams def) (type def)
+                 est <- get EST
+                 freshTy <- if onLHS elabMode && defining est == i
+                               then pure (type def)
+                               else freshenUVars fc !(getFullName (Resolved (defining est))) def
                  pure (Ref fc nt (Resolved i), gnf env (embed freshTy))
   where
     rigSafe : RigCount -> RigCount -> Core ()
@@ -223,6 +271,37 @@ isLevelClosureFull defs cl
              pure (nameRoot fn == "Level")
            _ => pure False
 
+-- Read a checked Level argument. Evaluating it also handles aliases and
+-- expressions such as lsuc lzero.
+levelArgument : {vars : _} -> {auto c : Ref Ctxt Defs} ->
+                Defs -> NF vars -> Core (Maybe UnivLevel)
+levelArgument defs (NDCon _ n _ _ args)
+    = case (nameRoot !(toFullNames n), args) of
+           ("LZero", []) => pure (Just UZero)
+           ("LSuc", [(_, arg)]) => map (map USucc) (levelArgument defs !(evalClosure defs arg))
+           _ => pure Nothing
+levelArgument _ (NApp _ (NLocal _ _ p) [])
+    = pure (Just (UVar (nameAt p)))
+levelArgument defs (NApp _ (NRef Func n) [(_, left), (_, right)])
+    = if nameRoot !(toFullNames n) == "lmax"
+         then do l <- levelArgument defs !(evalClosure defs left)
+                 r <- levelArgument defs !(evalClosure defs right)
+                 pure (UMax <$> l <*> r)
+         else pure Nothing
+levelArgument _ _ = pure Nothing
+
+instantiateLevel : {vars : _} -> {auto c : Ref Ctxt Defs} ->
+                   FC -> Defs -> Env Term vars -> Name ->
+                   Maybe UnivLevel -> NF vars -> Core (NF vars)
+instantiateLevel fc defs env binder level scope
+    = do empty <- clearDefs defs
+         tm <- quote empty env scope
+         if binder `elem` collectUVarNamesInTerm tm
+            then case level of
+                   Just value => nf defs env (substUnivVarsInTerm (singleton binder value) tm)
+                   Nothing => throw (GenericMsg fc "Cannot determine the universe level from this argument")
+            else pure scope
+
 -- Convert a Nat (universe level) to a Level term: 0 -> LZero, n+1 -> LSuc (n)
 natToLevelTerm : {vars : _} -> {auto c : Ref Ctxt Defs} ->
                  FC -> Env Term vars -> Nat -> Core (Term vars)
@@ -239,6 +318,29 @@ natToLevelTerm fc env (S k)
          case ns of
            ((n, _, _) :: _) => pure (App fc (Ref fc (DataCon 1 1) n) inner)
            _ => pure (Erased fc Placeholder)
+
+-- An omitted level can be inferred from either the types of the arguments
+-- or a value-level index in the expected result. Keep both in sync.
+implicitLevel : {vars : _} ->
+                {auto c : Ref Ctxt Defs} -> {auto u : Ref UST UState} ->
+                FC -> Env Term vars -> Name -> Term vars -> Core (Term vars, UnivLevel)
+implicitLevel fc env name ty
+    = do (idx, arg) <- argVar fc erased env name ty
+         level <- uniVar fc
+         let readLevel : Core (Maybe UnivLevel)
+             readLevel = do defs <- get Ctxt
+                            levelArgument defs !(nf defs env arg)
+         let fillLevel : Nat -> Core ()
+             fillLevel k = do
+               when (isNothing !readLevel) $
+                 unless !(solveIfUndefined env arg !(natToLevelTerm fc env k)) $
+                   throw (GenericMsg fc "Cannot solve the inferred universe level argument")
+               updateDef (Resolved idx) $ \case
+                 PMDef info args ct rt pats =>
+                   Just (PMDef ({ alwaysReduce := True } info) args ct rt pats)
+                 _ => Nothing
+         update UST { univArguments $= ((level, readLevel, fillLevel) ::) }
+         pure (arg, level)
 
 mutual
   makeImplicit : {vars : _} ->
@@ -265,17 +367,18 @@ mutual
            nm <- genMVName x
            empty <- clearDefs defs
            metaty <- quote empty env aty
-           metaval <- if isLvl
-                        then do -- Level-typed implicit: fill with a concrete Level
-                                -- term.  The binder is Rig0 so this won't appear
-                                -- at runtime.  The UVar mechanism in Type l handles
-                                -- actual level propagation.  We use LZero as the
-                                -- default; the universe solver resolves the real
-                                -- level through constraints on the UVar.
-                                natToLevelTerm fc env 0
-                        else metaVar fc argRig env nm metaty
+           arg <- the (Core (Term vars, Maybe UnivLevel)) $ if isLvl
+             then if onLHS (elabMode elabinfo)
+                     then pure (!(natToLevelTerm fc env 0), Nothing)
+                     else do (arg, level) <- implicitLevel fc env nm metaty
+                             pure (arg, Just level)
+             else pure (!(metaVar fc argRig env nm metaty), Nothing)
+           let (metaval, level) = arg
            let fntm = App fc tm metaval
            fnty <- sc defs (toClosure defaultOpts env metaval)
+           fnty <- case level of
+                        Just value => instantiateLevel fc defs env x (Just value) fnty
+                        Nothing => pure fnty
            when (not isLvl && bindingVars elabinfo) $ update EST $
              addBindIfUnsolved nm (getLoc (getFn tm)) argRig
                (if inIrrelevantPi elabinfo then Irrelevant else Implicit) env metaval metaty
@@ -539,15 +642,16 @@ mutual
           -- first to give ambiguity resolution more to work with. So
           -- we do that if the target type is unknown, or if we see that
           -- the raw term is otherwise worth delaying.
-          if (isHole !(evalClosure defs aty) && kr) || !(needsDelay (elabMode elabinfo) kr arg_in)
+          isLvl <- isLevelClosureFull defs aty
+          if not isLvl && ((isHole !(evalClosure defs aty) && kr) || !(needsDelay (elabMode elabinfo) kr arg_in))
              then handle (checkRtoL kr arg)
                   -- if the type isn't resolved, we might encounter an
                   -- implicit that we can't use yet because we don't know
                   -- about it. In that case, revert to LtoR
                     (\err => if invalidArg err
-                                then checkLtoR kr arg
+                                then checkLtoR False kr arg
                                 else throw err)
-             else checkLtoR kr arg
+             else checkLtoR isLvl kr arg
     where
       invalidArg : Error -> Bool
       invalidArg (InvalidArgs {}) = True
@@ -626,10 +730,11 @@ mutual
              removeHole idx
              pure (tm, gty)
 
-      checkLtoR : Bool -> -- return type is known
+      checkLtoR : Bool -> -- argument is a universe level
+                  Bool -> -- return type is known
                   RawImp -> -- argument currently being checked
                   Core (Term vars, Glued vars)
-      checkLtoR kr arg
+      checkLtoR isLvl kr arg
         = do defs <- get Ctxt
              logNF "elab" 10 ("Full function type") env
                       (NBind fc x (Pi fc argRig Explicit aty) sc)
@@ -650,6 +755,10 @@ mutual
              defs <- get Ctxt
              let fntm = App fc tm argv
              fnty <- sc defs (toClosure defaultOpts env argv)
+             fnty <- if isLvl && not (onLHS (elabMode elabinfo))
+                        then do level <- levelArgument defs !(nf defs env argv)
+                                instantiateLevel (getFC arg) defs env x level fnty
+                        else pure fnty
              checkAppWith rig elabinfo nest env fc
                           fntm fnty (n, 1 + argpos) expargs autoargs namedargs kr expty
 
@@ -658,16 +767,21 @@ mutual
   findNamed n = findAndDeleteBy $ (== n) . fst
 
   export
-  findBindAllExpPattern : List (Name, RawImp) -> Maybe RawImp
+  findBindAllExpPattern : List (Name, a) -> Maybe a
   findBindAllExpPattern = lookup (UN Underscore)
 
   isImplicitAs : RawImp -> Bool
   isImplicitAs (IAs _ _ UseLeft _ (Implicit {})) = True
   isImplicitAs _ = False
 
+  export
   isBindAllExpPattern : Name -> Bool
   isBindAllExpPattern (UN Underscore) = True
   isBindAllExpPattern _ = False
+
+  export
+  filterBindAllExpPattern : List (Name, a) -> List (Name, a)
+  filterBindAllExpPattern = filter (not . isBindAllExpPattern . fst)
 
   -- Check an application of 'fntm', with type 'fnty' to the given list
   -- of explicit and implicit arguments.
@@ -717,7 +831,7 @@ mutual
            _ =>
              do defs <- get Ctxt
                 if all isImplicitAs (autoargs
-                                      ++ map snd (filter (not . isBindAllExpPattern . fst) namedargs))
+                                      ++ map snd (filterBindAllExpPattern namedargs))
                                                                     -- Only non-user implicit `as` bindings added by
                                                                     -- the compiler are allowed here
                    then -- We are done

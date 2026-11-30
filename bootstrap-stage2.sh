@@ -2,12 +2,14 @@
 
 set -e # exit on any error
 
-BOOTSTRAP_PREFIX=$PWD/bootstrap-build
+if [ "$OS" = windows ] || [ "$OS" = Windows_NT ]; then
+    BOOTSTRAP_PREFIX=$(cygpath -m "$PWD")/bootstrap-build
+else
+    BOOTSTRAP_PREFIX=$PWD/bootstrap-build
+fi
 
 IDRIS2_CG="${IDRIS2_CG-"chez"}"
 
-# BOOTSTRAP_PREFIX must be the "clean" build root, without cygpath -m
-# Otherwise, we get 'git: Bad address'
 echo "bootstrapping in: $BOOTSTRAP_PREFIX"
 export LD_LIBRARY_PATH="${LD_LIBRARY_PATH:-"${BOOTSTRAP_PREFIX}/lib"}"
 export DYLD_LIBRARY_PATH="${DYLD_LIBRARY_PATH:-"${BOOTSTRAP_PREFIX}/lib"}"
@@ -20,6 +22,8 @@ $MAKE bootstrap-install IDRIS2_CG="$IDRIS2_CG" \
 
 # Now rebuild everything properly
 $MAKE clean-libs IDRIS2_BOOT="$BOOTSTRAP_PREFIX/bin/idris2"
-$MAKE all IDRIS2_BOOT="$BOOTSTRAP_PREFIX/bin/idris2" IDRIS2_CG="$IDRIS2_CG" \
+# CI may request only the libraries relevant to its backend gate. Default
+# bootstrapping still builds everything, including the papers library.
+$MAKE ${IDRIS2_BOOTSTRAP_TARGETS:-all} IDRIS2_BOOT="$BOOTSTRAP_PREFIX/bin/idris2" IDRIS2_CG="$IDRIS2_CG" \
     SCHEME="$SCHEME"
 echo 'bootstrap stage 2 complete'

@@ -1,0 +1,5 @@
+. ../../testutils.sh
+
+rm -f build/exec/refc_c1_strings
+idris2 --cg refc -o refc_c1_strings Main.idr
+$VALGRIND ./build/exec/refc_c1_strings

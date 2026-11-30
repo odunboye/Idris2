@@ -98,3 +98,15 @@ void idris2_collectCycles(void);
 // currently buffered.  Must be called before directly free()-ing a Value that
 // bypasses idris2_removeReference (e.g. the fast-path in idris2_trampoline).
 void idris2_cc_remove_if_buffered(Value *v);
+
+/* Cycle-collector lock.  Mutators that perform a load-then-incref on an
+ * _Atomic(Value*) slot (Value_IORef::v, Value_Array::arr[i]) must take
+ * this lock around the brief window between atomic_load and
+ * idris2_newReference, so that a concurrent writer's atomic_exchange +
+ * removeReference cannot free the loaded pointer between the load and
+ * the refcount bump.
+ *
+ * Recursive: safe to call from inside a holder of cc_mutex (e.g. from a
+ * finalizer invoked via collectWhite).  No-op when IDRIS2_NO_THREADS. */
+void idris2_cc_lock(void);
+void idris2_cc_unlock(void);

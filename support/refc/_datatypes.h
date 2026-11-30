@@ -51,8 +51,15 @@ typedef struct {
   // This 'immortalization' feature is also utilized to prevent statically
   // allocated objects from being destroyed.
   // The counter is atomic so that concurrent threads can share Values safely.
-#define IDRIS2_VP_REFCOUNTER_MAX UINT16_MAX
-  _Atomic uint16_t refCounter;
+  //
+  // Widened from uint16_t to uint32_t (max ~4 billion refs instead of 65535).
+  // Previously, heavily-shared values in long-running servers or multi-threaded
+  // programs could saturate at UINT16_MAX and be permanently leaked — the
+  // immortalization that protects read-only constants became a memory leak for
+  // ordinary values that happened to be referenced 65535+ times.
+  // NOTE: This is an ABI change.  Rebuild libidris2_refc.a after updating.
+#define IDRIS2_VP_REFCOUNTER_MAX UINT32_MAX
+  _Atomic uint32_t refCounter;
   uint8_t tag;
   uint8_t reserved;
 } Value_header;
@@ -144,14 +151,16 @@ typedef struct {
 typedef struct {
   Value_header header;
 #ifndef IDRIS2_NO_GMP
-  /* header.reserved == 0 → val.mpz is valid (full GMP integer)
-   * header.reserved == 1 → val.fast is valid (small-integer fast path,
+  /* header.reserved bit 7 selects val.fast rather than val.mpz.
+   * Bits 0..2 belong to cycle-collector colour/buffering state.
+   * The small-integer fast path,
    *                         no mpz_init/mpz_clear overhead) */
   union {
     mpz_t mpz;
     int64_t fast;
   } val;
-#define IDRIS2_INT_IS_SMALL(v) ((v)->header.reserved)
+#define IDRIS2_INT_SMALL_BIT 0x80u
+#define IDRIS2_INT_IS_SMALL(v) ((v)->header.reserved & IDRIS2_INT_SMALL_BIT)
 #define IDRIS2_INT_MPZ(v) ((v)->val.mpz)
 #define IDRIS2_INT_FAST(v) ((v)->val.fast)
 #else
@@ -196,7 +205,11 @@ typedef struct {
 
 typedef struct {
   Value_header header;
-  Value *v;
+  /* Atomic so that prim__readIORef's atomic_load and prim__writeIORef's
+   * atomic_exchange are race-free against each other and against concurrent
+   * collector traversal under cc_lock.  Sized and aligned identically to
+   * Value* on the platforms RefC supports (lock-free atomic pointer). */
+  _Atomic(Value *) v;
 } Value_IORef;
 
 typedef struct {
@@ -213,7 +226,11 @@ typedef struct {
 typedef struct {
   Value_header header;
   int capacity;
-  Value **arr;
+  /* Each slot is _Atomic so prim__arrayGet's atomic_load and prim__arraySet's
+   * atomic_exchange race-free with each other and with concurrent collector
+   * traversal under cc_lock.  arr itself is malloc'd as an array of
+   * _Atomic(Value*); the type forces all access through atomic operations. */
+  _Atomic(Value *) *arr;
 } Value_Array;
 
 typedef struct {
@@ -251,8 +268,9 @@ typedef struct {
   Value_header header;
   pthread_mutex_t mutex;
   pthread_cond_t cond;
-  int total;   /* number of threads that must arrive */
-  int arrived; /* number that have arrived so far */
+  int total;      /* number of threads that must arrive */
+  int arrived;    /* number that have arrived so far in this phase */
+  int generation; /* incremented each time the barrier completes a phase */
 } Value_Barrier;
 #endif /* IDRIS2_NO_THREADS */
 

@@ -174,7 +174,7 @@ export
     = case !getTag of
            0 => pure []
            _ => corrupt "Record"
-  fromBuf {fs = (str :-: v :: xs)} {ev = ba :: bs}
+  fromBuf {fs = ((str :-: v) :: xs)} {ev = ba :: bs}
     = case !getTag of
            1 => do val <- fromBuf @{ba}
                    tail <- the (Core (Record xs)) fromBuf
@@ -1033,11 +1033,13 @@ TTC TypeFlags where
       = do toBuf (uniqueAuto l)
            toBuf (external l)
            toBuf (noPositivity l)
+           toBuf (coherent l)
   fromBuf
       = do u <- fromBuf
            e <- fromBuf
            p <- fromBuf
-           pure (MkTypeFlags u e p)
+           c <- fromBuf
+           pure (MkTypeFlags u e p c)
 
 export
 TTC Def where
@@ -1205,6 +1207,8 @@ TTC GlobalDef where
                  toBuf (noCycles gdef)
                  toBuf (sizeChange gdef)
                  toBuf (univParams gdef)
+                 toBuf (univRequirements gdef)
+                 toBuf (univCalls gdef)
 
   fromBuf
       = do cdef <- fromBuf
@@ -1228,12 +1232,14 @@ TTC GlobalDef where
                       c <- fromBuf
                       sc <- fromBuf
                       uparams <- fromBuf
+                      requirements <- fromBuf
+                      calls <- fromBuf
                       pure (MkGlobalDef loc name ty eargs seargs specargs iargs
                                         mul vars vis
-                                        tot hatch fl refs refsR inv c True def cdef Nothing sc Nothing uparams)
+                                        tot hatch fl refs refsR inv c True def cdef Nothing sc Nothing uparams requirements calls)
               else pure (MkGlobalDef loc name (Erased loc Placeholder) NatSet.empty NatSet.empty NatSet.empty NatSet.empty
                                      mul Scope.empty (specified Public) unchecked False [] refs refsR
-                                     False False True def cdef Nothing [] Nothing [])
+                                     False False True def cdef Nothing [] Nothing [] [] [])
 
 export
 TTC Transform where

@@ -22,6 +22,8 @@ import Data.Either
 import Data.IOArray
 import Data.List1
 import Data.Nat
+import Data.String
+import Data.SortedSet
 import Libraries.Data.IntMap
 import Libraries.Data.NameMap
 import Libraries.Data.NatSet
@@ -128,6 +130,15 @@ newAlias : Name -> Name -> Context -> Core Context
 newAlias alias full ctxt
     = do (idx, ctxt) <- getPosition full ctxt
          pure $ { possibles $= addAlias alias full idx } ctxt
+
+-- Like newAlias but registers the alias as a Direct entry so that hiding
+-- the original name does not make the alias invisible.  Used by selective
+-- import renaming (import M (f as g)) so that 'g' stays visible after 'f'
+-- is hidden.
+newDirectAlias : Name -> Name -> Context -> Core Context
+newDirectAlias alias full ctxt
+    = do (idx, ctxt) <- getPosition full ctxt
+         pure $ { possibles $= addPossible alias idx } ctxt
 
 export
 getNameID : Name -> Context -> Maybe Int
@@ -350,6 +361,8 @@ newDef fc n rig vars ty vis def
         , sizeChange = []
         , schemeExpr = Nothing
         , univParams = []
+        , univRequirements = []
+        , univCalls = []
         }
 
 -- Rewrite rules, applied after type checking, for runtime code only
@@ -828,6 +841,7 @@ HasNames Error where
   full gam (BadPattern fc n) = BadPattern fc <$> full gam n
   full gam (NoDeclaration fc n) = NoDeclaration fc <$> full gam n
   full gam (AlreadyDefined fc n) = AlreadyDefined fc <$> full gam n
+  full gam (CoherenceViolation fc i e) = CoherenceViolation fc <$> full gam i <*> full gam e
   full gam (NotFunctionType fc rho s) = NotFunctionType fc <$> full gam rho <*> full gam s
   full gam (RewriteNoChange fc rho s t) = RewriteNoChange fc <$> full gam rho <*> full gam s <*> full gam t
   full gam (NotRewriteRule fc rho s) = NotRewriteRule fc <$> full gam rho <*> full gam s
@@ -931,6 +945,7 @@ HasNames Error where
   resolved gam (BadPattern fc n) = BadPattern fc <$> resolved gam n
   resolved gam (NoDeclaration fc n) = NoDeclaration fc <$> resolved gam n
   resolved gam (AlreadyDefined fc n) = AlreadyDefined fc <$> resolved gam n
+  resolved gam (CoherenceViolation fc i e) = CoherenceViolation fc <$> resolved gam i <*> resolved gam e
   resolved gam (NotFunctionType fc rho s) = NotFunctionType fc <$> resolved gam rho <*> resolved gam s
   resolved gam (RewriteNoChange fc rho s t) = RewriteNoChange fc <$> resolved gam rho <*> resolved gam s <*> resolved gam t
   resolved gam (NotRewriteRule fc rho s) = NotRewriteRule fc <$> resolved gam rho <*> resolved gam s
@@ -1066,6 +1081,9 @@ record Defs where
      -- ^ A mapping from names to transformation rules which update applications
      -- of that name
   saveTransforms : List (Name, Transform)
+  pendingTransforms : List (Name, Transform)
+     -- ^ rules read from TTCs, not yet resolved and not yet in 'transforms'
+     -- (resolveTransforms)
   namedirectives : NameMap (List String)
   ifaceHash : Int
   importHashes : List (Namespace, Int)
@@ -1076,7 +1094,7 @@ record Defs where
      -- ^ all imported filenames/namespaces, just to avoid loading something
      -- twice unnecessarily (this is a record of all the things we've
      -- called 'readFromTTC' with, in practice)
-  cgdirectives : List (CG, String)
+  cgdirectives : SortedSet (CG, String)
      -- ^ Code generator directives, which are free form text and thus to
      -- be interpreted however the specific code generator requires
   toCompileCase : List Name
@@ -1140,12 +1158,13 @@ initDefs
            , saveAutoHints = []
            , transforms = empty
            , saveTransforms = []
+           , pendingTransforms = []
            , namedirectives = empty
            , ifaceHash = 5381
            , importHashes = []
            , imported = []
            , allImported = []
-           , cgdirectives = []
+           , cgdirectives = SortedSet.empty
            , toCompileCase = []
            , incData = []
            , allIncData = []
@@ -1387,6 +1406,20 @@ addContextAlias alias full
          gam' <- newAlias alias full (gamma defs)
          put Ctxt ({ gamma := gam' } defs)
 
+-- Like addContextAlias but registers the alias as a Direct entry so that
+-- hiding the original name does not make the alias invisible.  Used for
+-- selective import renaming (import M (f as g)) where the original 'f' is
+-- subsequently hidden but 'g' must remain accessible.
+export
+addContextDirectAlias : {auto c : Ref Ctxt Defs} ->
+                        Name -> Name -> Core ()
+addContextDirectAlias alias full
+    = do defs <- get Ctxt
+         Nothing <- lookupCtxtExact alias (gamma defs)
+             | _ => pure ()
+         gam' <- newDirectAlias alias full (gamma defs)
+         put Ctxt ({ gamma := gam' } defs)
+
 export
 addBuiltin : {arity : _} ->
              {auto x : Ref Ctxt Defs} ->
@@ -1419,6 +1452,8 @@ addBuiltin n ty tot op
          , sizeChange = []
          , schemeExpr = Nothing
          , univParams = []
+         , univRequirements = []
+         , univCalls = []
          }
 
 export
@@ -1902,6 +1937,35 @@ setUniqueSearch fc tyn u
          let fl' = { uniqueAuto := u } fl
          updateDef tyn (const (Just (TCon a ps ds fl' cons ms det)))
 
+||| Mark a type constructor as %%coherent: the elaborator will reject any
+||| unnamed implementation whose determining arguments overlap with those
+||| of an existing unnamed implementation.
+export
+setCoherent : {auto c : Ref Ctxt Defs} ->
+              FC -> Name -> Bool -> Core ()
+setCoherent fc tyn u
+    = do defs <- get Ctxt
+         -- Use lookupCtxtName so that unqualified names like `Semigroup'
+         -- (written in source) resolve to their full namespace form.
+         [(tyn', _, g)] <- lookupCtxtName tyn (gamma defs)
+              | [] => undefinedName fc tyn
+              | _  => throw (AmbiguousName fc [tyn])
+         let TCon a ps ds fl cons ms det = definition g
+              | _ => throw (GenericMsg fc (show (fullname g) ++ " is not a type constructor [setCoherent]"))
+         let fl' = { coherent := u } fl
+         updateDef tyn' (const (Just (TCon a ps ds fl' cons ms det)))
+
+||| True if the type constructor (interface) has been marked %%coherent.
+export
+isCoherent : {auto c : Ref Ctxt Defs} -> Name -> Core Bool
+isCoherent n
+    = do defs <- get Ctxt
+         Just gdef <- lookupCtxtExact n (gamma defs)
+              | Nothing => pure False
+         let TCon _ _ _ fl _ _ _ = definition gdef
+              | _ => pure False
+         pure fl.coherent
+
 export
 setExternal : {auto c : Ref Ctxt Defs} ->
               FC -> Name -> Bool -> Core ()
@@ -1968,11 +2032,37 @@ export
 setOpenHints : {auto c : Ref Ctxt Defs} -> NameMap () -> Core ()
 setOpenHints hs = update Ctxt { openHints := hs }
 
+-- The latest rule for a function is tried first
+insertTransform : Name -> Transform ->
+                  NameMap (List Transform) -> NameMap (List Transform)
+insertTransform fn t ts = insert fn (maybe [t] (t ::) (lookup fn ts)) ts
+
+-- A rule read from a TTC is kept unresolved until a rule is used or added: it
+-- may name a function whose module was not loaded yet when its own module was
+-- read (the Prelude's modules load in reverse import order), and a name that
+-- cannot be resolved then would never match an elaborated term. Every reader
+-- of 'transforms' calls this first, so the map holds what resolving the rules
+-- at load time would have, in the same order.
+export
+resolveTransforms : {auto c : Ref Ctxt Defs} -> Core ()
+resolveTransforms
+    = do defs <- get Ctxt
+         case pendingTransforms defs of
+              [] => pure ()
+              ps => do put Ctxt ({ pendingTransforms := [] } defs)
+                       traverse_ add ps
+  where
+    add : (Name, Transform) -> Core ()
+    add (n, t)
+        = do n' <- toResolvedNames n
+             t' <- toResolvedNames t
+             update Ctxt { transforms $= insertTransform n' t' }
+
 export
 addTransform : {auto c : Ref Ctxt Defs} ->
                FC -> Transform -> Core ()
 addTransform fc t_in
-    = do defs <- get Ctxt
+    = do resolveTransforms
          let Just fn_in = getFnName t_in
              | Nothing =>
                   throw (GenericMsg fc "LHS of a transformation must be a function application")
@@ -1980,13 +2070,8 @@ addTransform fc t_in
          t <- toResolvedNames t_in
          fn_full <- toFullNames fn_in
          t_full <- toFullNames t_in
-         case lookup fn (transforms defs) of
-              Nothing =>
-                 put Ctxt ({ transforms $= insert fn [t],
-                             saveTransforms $= ((fn_full, t_full) ::) } defs)
-              Just ts =>
-                 put Ctxt ({ transforms $= insert fn (t :: ts),
-                             saveTransforms $= ((fn_full, t_full) ::) } defs)
+         update Ctxt { transforms $= insertTransform fn t,
+                       saveTransforms $= ((fn_full, t_full) ::) }
 
 export
 clearSavedHints : {auto c : Ref Ctxt Defs} -> Core ()
@@ -2041,10 +2126,8 @@ addDirective : {auto c : Ref Ctxt Defs} ->
 addDirective c str
     = do defs <- get Ctxt
          case getCG (options defs) c of
-              Nothing => -- warn, rather than fail, because the CG may exist
-                         -- but be unknown to this particular instance
-                         coreLift $ putStrLn $ "Unknown code generator " ++ c
-              Just cg => put Ctxt ({ cgdirectives $= ((cg, str) ::) } defs)
+              Nothing => put Ctxt ({ cgdirectives $= insert (Other (toLower c), str) } defs)
+              Just cg => put Ctxt ({ cgdirectives $= insert (cg, str) } defs)
 
 export
 getDirectives : {auto c : Ref Ctxt Defs} ->
@@ -2052,7 +2135,7 @@ getDirectives : {auto c : Ref Ctxt Defs} ->
 getDirectives cg
     = do defs <- get Ctxt
          pure $ defs.options.session.directives ++
-                 mapMaybe getDir (cgdirectives defs)
+                 mapMaybe getDir (Prelude.toList $ cgdirectives defs)
   where
     getDir : (CG, String) -> Maybe String
     getDir (x', str) = if cg == x' then Just str else Nothing
@@ -2071,10 +2154,11 @@ withExtendedNS : {auto c : Ref Ctxt Defs} ->
 withExtendedNS ns act
     = do defs <- get Ctxt
          let cns = currentNS defs
+         let nns = nestedNS defs
          put Ctxt ({ currentNS := cns <.> ns } defs)
          ma <- catch (Right <$> act) (pure . Left)
          defs <- get Ctxt
-         put Ctxt ({ currentNS := cns } defs)
+         put Ctxt ({ currentNS := cns, nestedNS := nns } defs)
          case ma of
            Left err => throw err
            Right a  => pure a

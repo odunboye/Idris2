@@ -86,8 +86,23 @@ addHoleToSave n
          addToSave n
          traverse_ addToSave ms
 
-export
-elabTermSub : {inner, vars : _} ->
+retainUniverses : {auto c : Ref Ctxt Defs} ->
+                  FC -> Int -> List (UnivLevel, UnivLevel) -> List UnivCall -> Core ()
+retainUniverses fc defining requirements calls =
+  do defs <- get Ctxt
+     Just def <- lookupCtxtExact (Resolved defining) (gamma defs)
+       | Nothing => pure ()
+     let None = definition def | _ => pure ()
+     let params = univParams def ++ concatMap callLevelNames calls
+     let retained = reachableRequirements params requirements
+     unless (isNil retained && isNil calls) $ do
+       let combined = univRequirements def ++ retained
+       case solveUniverse combined of
+            Left err => throw (GenericMsg fc (showUnivSolveError err))
+            Right _ => ignore $ addDef (Resolved defining)
+                                 ({ univRequirements := combined, univCalls $= (++ calls) } def)
+
+elabTermSubImpl : {inner, vars : _} ->
               {auto c : Ref Ctxt Defs} ->
               {auto m : Ref MD Metadata} ->
               {auto u : Ref UST UState} ->
@@ -98,7 +113,7 @@ elabTermSub : {inner, vars : _} ->
               Env Term inner -> Thin inner vars ->
               RawImp -> Maybe (Glued vars) ->
               Core (Term vars, Glued vars)
-elabTermSub {vars} defining mode opts nest env env' sub tm ty
+elabTermSubImpl {vars} defining mode opts nest env env' sub tm ty
     = do let incase = elem InCase opts
          let inPE = elem InPartialEval opts
          let inTrans = elem InTrans opts
@@ -152,7 +167,9 @@ elabTermSub {vars} defining mode opts nest env env' sub tm ty
          -- Discharge universe level constraints accumulated during elaboration.
          -- Apply the solved assignment back into the term so UVar metavariables
          -- become concrete levels (e.g. UVar u42 -> USucc UZero = level 1).
-         univAsgn <- solveUnivConstraints (getFC tm)
+         (univAsgn, requirements, calls) <- solveUnivConstraints (getFC tm)
+         when (RetainUniverses `elem` opts) $
+           retainUniverses (getFC tm) defining requirements calls
          let chktm = applyAssignToTerm univAsgn chktm
 
          dumpConstraints "elab" 4 False
@@ -210,6 +227,27 @@ elabTermSub {vars} defining mode opts nest env env' sub tm ty
         = case lookup n allhs of
                Nothing => addHoles acc allhs hs
                Just _ => addHoles (insert n x acc) allhs hs
+
+export
+elabTermSub : {inner, vars : _} ->
+              {auto c : Ref Ctxt Defs} ->
+              {auto m : Ref MD Metadata} ->
+              {auto u : Ref UST UState} ->
+              {auto s : Ref Syn SyntaxInfo} ->
+              {auto o : Ref ROpts REPLOpts} ->
+              Int -> ElabMode -> List ElabOpt ->
+              NestedNames vars -> Env Term vars ->
+              Env Term inner -> Thin inner vars ->
+              RawImp -> Maybe (Glued vars) ->
+              Core (Term vars, Glued vars)
+elabTermSub defining mode opts nest env env' sub tm ty
+    = do ust <- get UST
+         catch (elabTermSubImpl defining mode opts nest env env' sub tm ty)
+           (\err => do
+              update UST { univConstraints := univConstraints ust
+                         , univArguments := univArguments ust
+                         , univCalls := univCalls ust }
+              throw err)
 
 export
 elabTerm : {vars : _} ->

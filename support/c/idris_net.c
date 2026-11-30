@@ -98,8 +98,8 @@ int idrnet_getaddrinfo(struct addrinfo **address_res, char *host, int port,
 
   struct addrinfo hints;
   // Convert port into string
-  char str_port[8];
-  sprintf(str_port, "%d", port);
+  char str_port[3 * sizeof(int) + 3];
+  snprintf(str_port, sizeof(str_port), "%d", port);
 
   // Set up hints structure
   memset(&hints, 0, sizeof(hints)); // zero out hints
@@ -130,9 +130,13 @@ int idrnet_bind(int sockfd, int family, int socket_type, char *host, int port) {
     }
 
     bind_res = bind(sockfd, address_res->ai_addr, address_res->ai_addrlen);
+    /* Release resolver storage on success and failure without clobbering the
+     * bind errno consumed by the Idris wrapper. */
+    int bind_errno = errno;
+    freeaddrinfo(address_res);
+    errno = bind_errno;
   }
   if (bind_res == -1) {
-    // freeaddrinfo(address_res);
     // printf("Lib err: bind\n");
     return -1;
   }
@@ -429,6 +433,7 @@ void idrnet_free_recvfrom_struct(void *res_struct) {
     if (recv_struct->remote_addr != NULL) {
       free(recv_struct->remote_addr);
     }
+    free(recv_struct);
   }
 }
 

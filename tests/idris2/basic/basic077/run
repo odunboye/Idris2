@@ -1,3 +1,6 @@
 . ../../../testutils.sh
 
 run LamClauses.idr
+
+check ImplicitLam.idr
+run MultiArg.idr

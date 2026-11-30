@@ -1,0 +1,4 @@
+. ../../testutils.sh
+
+idris2 --cg refc -o ioref_race Main.idr
+$VALGRIND ./build/exec/ioref_race

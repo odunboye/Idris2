@@ -27,6 +27,7 @@ import TTImp.Elab.Quote
 import TTImp.Elab.Record
 import TTImp.Elab.Rewrite
 import TTImp.Elab.RunElab
+import TTImp.Elab.Search
 import TTImp.TTImp
 
 %default covering
@@ -76,6 +77,7 @@ insertImpLam {vars} env tm (Just ty) = bindLam tm ty
         = case getFn exp of
                Ref _ Func _ => pure Nothing -- might still be implicit
                TForce {} => pure Nothing
+               Meta {} => pure Nothing -- might be solved
                Bind _ _ (Lam {}) _ => pure Nothing
                _ => pure $ Just tm
 
@@ -195,8 +197,31 @@ checkTerm rig elabinfo nest env (ISearch fc depth) (Just gexpty)
     = do est <- get EST
          nm <- genName "search"
          expty <- getTerm gexpty
-         sval <- searchVar fc rig depth (Resolved (defining est)) env nest nm expty
-         pure (sval, gexpty)
+         -- searchVar uses delayed elaboration (BySearch metavar), so a catch
+         -- around it here does not intercept its failure — the error surfaces
+         -- later during constraint solving, outside this scope.
+         -- Fix: try tryCaseSplitSearch synchronously first.  It uses Refl in
+         -- every case branch (the conversion checker handles reduction), so
+         -- there are no nested ISearch calls and no exponential blowup.
+         -- Fall back to searchVar if there are no split candidates or all
+         -- splits fail.
+         if depth < 2
+           then do sval <- searchVar fc rig depth (Resolved (defining est)) env nest nm expty
+                   pure (sval, gexpty)
+           else do
+             -- Only attempt case-split search for propositional equality goals.
+             -- Syntactic check avoids `nf` which can loop on unsolved metas.
+             -- Interface goals (e.g. `Eq a`) go straight to `searchVar`.
+             isPropEq <- hasPropEqHead expty
+             caseSplitResult <- if not isPropEq then pure Nothing
+                                else catch
+                                  (do tm <- tryCaseSplitSearch fc rig depth elabinfo nest env expty
+                                      pure (Just tm))
+                                  (\_ => pure Nothing)
+             case caseSplitResult of
+               Just tm  => pure (tm, gexpty)
+               Nothing  => do sval <- searchVar fc rig depth (Resolved (defining est)) env nest nm expty
+                              pure (sval, gexpty)
 checkTerm rig elabinfo nest env (ISearch fc depth) Nothing
     = do est <- get EST
          nmty <- genName "searchTy"

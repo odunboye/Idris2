@@ -112,6 +112,7 @@ char *fastPack(Value *charList) {
   }
 
   char *retVal = malloc(totalBytes + 1);
+  IDRIS2_REFC_VERIFY(retVal, "malloc failed");
   retVal[totalBytes] = '\0';
 
   char *p = retVal;
@@ -161,6 +162,7 @@ char *fastConcat(Value *strList) {
   }
 
   char *retVal = malloc(totalLength + 1);
+  IDRIS2_REFC_VERIFY(retVal, "malloc failed");
   retVal[totalLength] = '\0';
 
   char *currentStr;
@@ -190,6 +192,7 @@ Value *stringIteratorNew(char *str) {
   String_Iterator *it = (String_Iterator *)malloc(sizeof(String_Iterator));
   IDRIS2_REFC_VERIFY(it, "malloc failed");
   it->str = (char *)malloc(l + 1);
+  IDRIS2_REFC_VERIFY(it->str, "malloc failed");
   it->pos = 0;
   memcpy(it->str, str, l + 1); // Take a copy of str, in case it gets GCed
 
@@ -222,6 +225,9 @@ Value *onCollectStringIterator(Value_Pointer *ptr, void *IDRIS2_UNUSED null) {
   String_Iterator *it = (String_Iterator *)ptr->p;
   free(it->str);
   free(it);
+  /* The runtime transfers the pointer wrapper to this finalizer, just as
+   * it does for generated Idris callbacks. Consume that reference too. */
+  idris2_removeReference((Value *)ptr);
   return NULL;
 }
 

@@ -1,3 +1,5 @@
 . ../../../testutils.sh
 
 run RewriteRule.idr
+
+idris2 Issue3851.idr < input
