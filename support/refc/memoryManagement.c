@@ -424,14 +424,13 @@ static bool cc_can_be_root(Value *v) {
   }
 }
 
-// Called when an object's refcount was decremented but did not reach 0.
-static void possibleCycleRoot(Value *v) {
+// The caller holds CC_LOCK across the decrement and this root update.
+static void possibleCycleRootLocked(Value *v) {
   if (!cc_can_be_root(v))
     return;
   if (atomic_load_explicit(&v->header.refCounter, memory_order_relaxed) ==
       IDRIS2_VP_REFCOUNTER_MAX)
     return;
-  CC_LOCK();
   if (CC_GET_COLOUR(v) != CC_PURPLE) {
     CC_SET_COLOUR(v, CC_PURPLE);
     if (!CC_GET_BUFFERED(v)) {
@@ -439,7 +438,6 @@ static void possibleCycleRoot(Value *v) {
       cc_roots_push(v);
     }
   }
-  CC_UNLOCK();
 }
 
 // ---- Phase 1: MarkGrey -------------------------------------------------
@@ -748,21 +746,10 @@ static void collectWhite(Value *v, WhiteList *white) {
 
 // ---- cc_roots bookkeeping helpers -------------------------------------
 
-// Remove v from cc_roots if it is currently buffered there.
-// Call this before directly free()-ing a Value that bypasses
-// idris2_removeReference (e.g. the fast paths in idris2_trampoline /
-// idris2_tailcall_apply_closure).
-void idris2_cc_remove_if_buffered(Value *v) {
-  if (!v || idris2_vp_is_unboxed(v))
+/* The caller holds CC_LOCK. Keep the buffer flag and entry in sync. */
+static void removeBufferedRootLocked(Value *v) {
+  if (!CC_GET_BUFFERED(v))
     return;
-  CC_LOCK();
-  /* Re-check BUFFERED under the lock: another thread may have cleared it
-   * (e.g. idris2_collectCycles moved to collectWhite) between our unlocked
-   * fast-out above and here. */
-  if (!CC_GET_BUFFERED(v)) {
-    CC_UNLOCK();
-    return;
-  }
   for (size_t i = 0; i < cc_roots_len; i++) {
     if (cc_roots[i] == v) {
       cc_roots[i] = cc_roots[cc_roots_len - 1];
@@ -771,6 +758,14 @@ void idris2_cc_remove_if_buffered(Value *v) {
     }
   }
   CC_CLR_BUFFERED(v);
+}
+
+/* Used by runtime paths that free a value outside idris2_removeReference. */
+void idris2_cc_remove_if_buffered(Value *v) {
+  if (!v || idris2_vp_is_unboxed(v))
+    return;
+  CC_LOCK();
+  removeBufferedRootLocked(v);
   CC_UNLOCK();
 }
 
@@ -942,11 +937,11 @@ static void releaseConstructorTail(Value_Constructor *constr) {
     uint32_t old_rc = atomic_fetch_sub_explicit(&tail->header.refCounter, 1,
                                                 memory_order_acq_rel);
     if (old_rc != 1) {
-      possibleCycleRoot(tail);
+      possibleCycleRootLocked(tail);
       CC_UNLOCK();
       return;
     }
-    idris2_cc_remove_if_buffered(tail);
+    removeBufferedRootLocked(tail);
     CC_UNLOCK();
     IDRIS2_INC_MEMSTAT(n_freed);
     constr = (Value_Constructor *)tail;
@@ -1055,9 +1050,8 @@ void idris2_removeReference(Value *elem) {
     uint32_t _old_rc = atomic_fetch_sub_explicit(&elem->header.refCounter, 1,
                                                  memory_order_acq_rel);
     if (_old_rc != 1) {
-      /* rc dropped from ≥2 to ≥1: object is still alive.
-       * possibleCycleRoot's internal CC_LOCK is a recursive no-op. */
-      possibleCycleRoot(elem);
+      /* rc dropped from >=2 to >=1: buffer it before releasing the lock. */
+      possibleCycleRootLocked(elem);
       CC_UNLOCK();
       /* Only trigger the cycle collector at the outermost removeReference
        * call. Triggering it mid-recursion lets markGrey trial-decrement
@@ -1070,9 +1064,8 @@ void idris2_removeReference(Value *elem) {
     }
     /* rc dropped to 0: we own the free.  Remove elem from cc_roots while
      * cc_lock is still held so the cycle collector cannot visit elem after
-     * we release the lock.  The internal CC_LOCK inside
-     * idris2_cc_remove_if_buffered is a recursive no-op. */
-    idris2_cc_remove_if_buffered(elem);
+     * we release the lock. */
+    removeBufferedRootLocked(elem);
     CC_UNLOCK();
 
     /* Free children outside cc_lock.  Each child's removeReference will
