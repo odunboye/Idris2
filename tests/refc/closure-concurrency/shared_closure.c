@@ -44,9 +44,33 @@ static void *consume(void *arg) {
   return NULL;
 }
 
+static Value *consume_pair(Value *first, Value *second) {
+  idris2_removeReference(first);
+  return second;
+}
+
+static void check_saturated_application(Value *sentinel) {
+  Value_Closure *closure = idris2_mkClosure((ClosureFun)consume_pair, 2, 1);
+  closure->args[0] = idris2_newReference(sentinel);
+
+  Value *shared = idris2_newReference((Value *)closure);
+  Value *result = idris2_apply_closure(shared, idris2_newReference(sentinel));
+  IDRIS2_REFC_VERIFY(result == sentinel, "shared application returned the wrong value");
+  idris2_removeReference(result);
+  IDRIS2_REFC_VERIFY(atomic_load(&sentinel->header.refCounter) == 2,
+                     "shared application changed the original captures");
+
+  result = idris2_apply_closure((Value *)closure, idris2_newReference(sentinel));
+  IDRIS2_REFC_VERIFY(result == sentinel, "unique application returned the wrong value");
+  idris2_removeReference(result);
+  IDRIS2_REFC_VERIFY(atomic_load(&sentinel->header.refCounter) == 1,
+                     "unique application leaked a capture");
+}
+
 int main(void) {
   idris2_safepoint_register_mutator();
   Value *sentinel = (Value *)idris2_mkString("capture");
+  check_saturated_application(sentinel);
   pthread_t first, second;
   IDRIS2_REFC_VERIFY(pthread_create(&first, NULL, consume, NULL) == 0,
                      "could not start first closure worker");

@@ -96,57 +96,56 @@ typedef Value *(*const FUNStar)(Value **);
 #pragma GCC diagnostic push
 #pragma GCC diagnostic ignored "-Wcast-function-type"
 #endif
-static inline Value *idris2_dispatch_closure(Value_Closure *clo) {
-  Value **const xs = clo->args;
-
-  switch (clo->arity) {
+static inline Value *idris2_dispatch_closure(ClosureFun f, uint8_t arity,
+                                             Value **xs) {
+  switch (arity) {
   default:
-    return (*(FUNStar)clo->f)(xs);
+    return (*(FUNStar)f)(xs);
 
   case 0:
-    return (*(FUN0)clo->f)();
+    return (*(FUN0)f)();
   case 1:
-    return (*(FUN1)clo->f)(xs[0]);
+    return (*(FUN1)f)(xs[0]);
   case 2:
-    return (*(FUN2)clo->f)(xs[0], xs[1]);
+    return (*(FUN2)f)(xs[0], xs[1]);
   case 3:
-    return (*(FUN3)clo->f)(xs[0], xs[1], xs[2]);
+    return (*(FUN3)f)(xs[0], xs[1], xs[2]);
   case 4:
-    return (*(FUN4)clo->f)(xs[0], xs[1], xs[2], xs[3]);
+    return (*(FUN4)f)(xs[0], xs[1], xs[2], xs[3]);
   case 5:
-    return (*(FUN5)clo->f)(xs[0], xs[1], xs[2], xs[3], xs[4]);
+    return (*(FUN5)f)(xs[0], xs[1], xs[2], xs[3], xs[4]);
   case 6:
-    return (*(FUN6)clo->f)(xs[0], xs[1], xs[2], xs[3], xs[4], xs[5]);
+    return (*(FUN6)f)(xs[0], xs[1], xs[2], xs[3], xs[4], xs[5]);
   case 7:
-    return (*(FUN7)clo->f)(xs[0], xs[1], xs[2], xs[3], xs[4], xs[5], xs[6]);
+    return (*(FUN7)f)(xs[0], xs[1], xs[2], xs[3], xs[4], xs[5], xs[6]);
   case 8:
-    return (*(FUN8)clo->f)(xs[0], xs[1], xs[2], xs[3], xs[4], xs[5], xs[6],
+    return (*(FUN8)f)(xs[0], xs[1], xs[2], xs[3], xs[4], xs[5], xs[6],
                            xs[7]);
   case 9:
-    return (*(FUN9)clo->f)(xs[0], xs[1], xs[2], xs[3], xs[4], xs[5], xs[6],
+    return (*(FUN9)f)(xs[0], xs[1], xs[2], xs[3], xs[4], xs[5], xs[6],
                            xs[7], xs[8]);
   case 10:
-    return (*(FUN10)clo->f)(xs[0], xs[1], xs[2], xs[3], xs[4], xs[5], xs[6],
+    return (*(FUN10)f)(xs[0], xs[1], xs[2], xs[3], xs[4], xs[5], xs[6],
                             xs[7], xs[8], xs[9]);
   case 11:
-    return (*(FUN11)clo->f)(xs[0], xs[1], xs[2], xs[3], xs[4], xs[5], xs[6],
+    return (*(FUN11)f)(xs[0], xs[1], xs[2], xs[3], xs[4], xs[5], xs[6],
                             xs[7], xs[8], xs[9], xs[10]);
   case 12:
-    return (*(FUN12)clo->f)(xs[0], xs[1], xs[2], xs[3], xs[4], xs[5], xs[6],
+    return (*(FUN12)f)(xs[0], xs[1], xs[2], xs[3], xs[4], xs[5], xs[6],
                             xs[7], xs[8], xs[9], xs[10], xs[11]);
   case 13:
-    return (*(FUN13)clo->f)(xs[0], xs[1], xs[2], xs[3], xs[4], xs[5], xs[6],
+    return (*(FUN13)f)(xs[0], xs[1], xs[2], xs[3], xs[4], xs[5], xs[6],
                             xs[7], xs[8], xs[9], xs[10], xs[11], xs[12]);
   case 14:
-    return (*(FUN14)clo->f)(xs[0], xs[1], xs[2], xs[3], xs[4], xs[5], xs[6],
+    return (*(FUN14)f)(xs[0], xs[1], xs[2], xs[3], xs[4], xs[5], xs[6],
                             xs[7], xs[8], xs[9], xs[10], xs[11], xs[12],
                             xs[13]);
   case 15:
-    return (*(FUN15)clo->f)(xs[0], xs[1], xs[2], xs[3], xs[4], xs[5], xs[6],
+    return (*(FUN15)f)(xs[0], xs[1], xs[2], xs[3], xs[4], xs[5], xs[6],
                             xs[7], xs[8], xs[9], xs[10], xs[11], xs[12], xs[13],
                             xs[14]);
   case 16:
-    return (*(FUN16)clo->f)(xs[0], xs[1], xs[2], xs[3], xs[4], xs[5], xs[6],
+    return (*(FUN16)f)(xs[0], xs[1], xs[2], xs[3], xs[4], xs[5], xs[6],
                             xs[7], xs[8], xs[9], xs[10], xs[11], xs[12], xs[13],
                             xs[14], xs[15]);
   }
@@ -163,7 +162,7 @@ Value *idris2_trampoline(Value *it) {
     if (clos->filled < clos->arity)
       break;
 
-    it = idris2_dispatch_closure(clos);
+    it = idris2_dispatch_closure(clos->f, clos->arity, clos->args);
     /* Atomic decrement: fetch_sub returns the value *before* the sub, so
      * an old value of 1 means we just dropped the last reference and own
      * the free.  memory_order_acq_rel pairs with any prior release that
@@ -185,38 +184,40 @@ Value *idris2_trampoline(Value *it) {
   return it;
 }
 
-Value *idris2_tailcall_apply_closure(Value *_clos, Value *arg) {
-  // create a new closure and copy args.
-  Value_Closure *clos = (Value_Closure *)_clos;
-  Value_Closure *newclos = idris2_mkClosure(
-      clos->f, clos->arity, clos->filled + 1 /* expanding a payload */);
-
-  bool unique = atomic_load_explicit(&clos->header.refCounter,
-                                     memory_order_acquire) == 1;
-  if (unique) {
-    memcpy(newclos->args, clos->args, sizeof(Value *) * clos->filled);
-  } else {
-    for (int i = 0; i < clos->filled; ++i)
-      newclos->args[i] = idris2_newReference(clos->args[i]);
-  }
-  newclos->args[clos->filled] = arg;
-
-  if (unique) {
-    /* The sole owner transferred the captures to newclos. Free its shell
-     * without dropping those references. */
-    idris2_cc_remove_if_buffered(_clos);
+/* Consume one reference to the closure and give the caller ownership of
+ * every capture. Shared closures retain their original references. */
+static void idris2_take_closure_args(Value_Closure *clos, Value **args) {
+  if (atomic_load_explicit(&clos->header.refCounter, memory_order_acquire) == 1) {
+    memcpy(args, clos->args, sizeof(Value *) * clos->filled);
+    idris2_cc_remove_if_buffered((Value *)clos);
     IDRIS2_FREE(clos);
   } else {
-    /* The old closure still owns its original captures. Even if another
-     * caller releases its reference after our copy, the last release must
-     * drop those captures as part of the normal destructor. */
-    idris2_removeReference(_clos);
+    for (int i = 0; i < clos->filled; ++i)
+      args[i] = idris2_newReference(clos->args[i]);
+    idris2_removeReference((Value *)clos);
   }
+}
 
+Value *idris2_tailcall_apply_closure(Value *_clos, Value *arg) {
+  Value_Closure *clos = (Value_Closure *)_clos;
+  uint8_t filled = clos->filled;
+  Value_Closure *newclos = idris2_mkClosure(clos->f, clos->arity, filled + 1);
+  idris2_take_closure_args(clos, newclos->args);
+  newclos->args[filled] = arg;
   return (Value *)newclos;
 }
 
 Value *idris2_apply_closure(Value *_clos, Value *arg) {
+  Value_Closure *clos = (Value_Closure *)_clos;
+  uint8_t arity = clos->arity;
+  uint8_t filled = clos->filled;
+  if (arity <= 16 && filled + 1 == arity) {
+    ClosureFun f = clos->f;
+    Value *args[16];
+    idris2_take_closure_args(clos, args);
+    args[filled] = arg;
+    return idris2_trampoline(idris2_dispatch_closure(f, arity, args));
+  }
   return idris2_trampoline(idris2_tailcall_apply_closure(_clos, arg));
 }
 
