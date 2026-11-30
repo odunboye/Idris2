@@ -1209,7 +1209,9 @@ emitOneCallback key args ret hasWorld = do
     -- Fallback: libffi is not available.  The maker compiles fine but aborts at
     -- runtime if a CFFun callback is actually invoked.  Programs that only use
     -- "RefC:" bindings (which pass Value_Closure* directly) are unaffected.
-    emit EmptyFC $ "static " ++ retCType ++ " (*" ++ makerFn ++ "(Value *_clo))(" ++ fpArgsStr ++ ") {"
+    emit EmptyFC $ "static " ++ retCType ++ " (*" ++ makerFn
+                ++ "(idris2_callback_scope *_scope, Value *_clo))(" ++ fpArgsStr ++ ") {"
+    emit EmptyFC   "  (void)_scope;"
     emit EmptyFC   "  (void)_clo;"
     emit EmptyFC   "  idris2_missing_ffi();"
     emit EmptyFC   "  return NULL;"

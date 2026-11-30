@@ -13,6 +13,7 @@ idris2_no_clean --cg refc -o concurrent Concurrent.idr
 
 idris2_no_clean --cg refc -o foreign-thread ForeignThread.idr
 idris2_no_clean --cg refc --directive no-ffi -o no-callbacks ForeignThread.idr
+test -x ./build/exec/no-callbacks
 ulimit -c 0
 python3 - <<'PYTHON'
 import subprocess
