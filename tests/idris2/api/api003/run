@@ -1,0 +1,13 @@
+. ../../../testutils.sh
+
+idris2_no_clean -p idris2 RewriteBudget.idr -o rewrite-budget || exit 1
+python3 - <<'PY'
+import subprocess
+
+result = subprocess.run(["./build/exec/rewrite-budget"], check=True,
+                        stdout=subprocess.PIPE, text=True, timeout=15)
+with open("expected") as expected:
+    if result.stdout != expected.read():
+        raise SystemExit(result.stdout)
+print(result.stdout, end="")
+PY

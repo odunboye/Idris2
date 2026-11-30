@@ -366,6 +366,49 @@ The ``%start`` pragma is not implemented.
 
 This pragma is no longer used by the compiler.
 
+Definitional rewrite rules
+==========================
+
+``%rewrite "lemmaName"`` registers the left-to-right direction of a proved
+equality for type conversion. It may make an explicit ``rewrite ... in``
+unnecessary when a type contains a matching expression. Conversion tries
+ordinary comparison first. Registered rules can also be imported through
+compiled interfaces.
+
+``%rewrite_checked "lemmaName"`` additionally checks a conservative
+first-order fragment. A checked lemma must be total and equate terms of
+the same type.
+The left-hand side is a function application. Its variables must each occur
+once. Every lemma argument must be matched by the left, including any
+implicit or erased argument. The
+checker supports named symbols, applications, literals, and variables.
+Terms containing binders or applications headed by variables are outside
+this fragment.
+
+.. code-block:: idris
+
+   import Data.Nat
+   import Data.Vect
+
+   %rewrite_checked "plusZeroRightNeutral"
+
+   coerceLength : Vect (n + 0) Nat -> Vect n Nat
+   coerceLength xs = xs
+
+For checked rules, each step must decrease under lexicographic path ordering.
+The checker includes ordinary equations for transitively referenced
+functions when those equations fit the same fragment. It checks overlaps at
+the root and at subterms by reducing both branches to a common term. The
+compiler rejects rules when it cannot verify the decrease or join an
+overlap. It checks the combined rules when importing compiled modules.
+An unchecked transform on a function in the checked signature is rejected.
+
+The guarantee concerns this first-order system of equations. For rules
+outside the fragment, an explicit ``rewrite ... in`` uses the equality as a
+proof at the point of use. Conversion also limits rewrite applications
+across its comparisons and reports an error if that budget is exhausted.
+
+
 Internal
 ========
 

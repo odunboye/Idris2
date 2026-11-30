@@ -19,6 +19,7 @@ import Core.Directory
 import Core.Env
 import Core.Hash
 import Core.Metadata
+import Core.Transform
 import Core.Unify
 
 import Parser.Unlit
@@ -616,6 +617,7 @@ addImport : {auto c : Ref Ctxt Defs} ->
 addImport imp
     = do topNS <- getNS
          readImport True imp
+         checkImportedTransforms (loc imp)
          setNS topNS
 
 readImportMeta : {auto c : Ref Ctxt Defs} ->
@@ -667,6 +669,7 @@ readAsMain fname
          -- at the REPL.
          when (not (noprelude !getSession)) $
               readModule True emptyFC True (nsAsModuleIdent preludeNS) preludeNS
+         checkImportedTransforms EmptyFC
 
          -- We're in the namespace from the first TTC, so use the next name
          -- from that for the fresh metavariable name generation
@@ -856,6 +859,8 @@ processMod sourceFileName ttcFileName msg sourcecode origin
                 -- changes the interface - will need to store a hash in .ttc!)
                 logTime 2 "Reading imports" $
                    traverse_ (readImport False) allImports
+
+                checkImportedTransforms mod.headerLoc
 
                 -- Before we process the source, make sure the "hide_everywhere"
                 -- names are set to private (TODO, maybe if we want this?)

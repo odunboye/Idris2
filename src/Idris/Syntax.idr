@@ -584,7 +584,7 @@ mutual
        PFixity : PFixityData -> PDeclNoFC' nm
        PNamespace : Namespace -> List (PDecl' nm) -> PDeclNoFC' nm
        PTransform : String -> PTerm' nm -> PTerm' nm -> PDeclNoFC' nm
-       PRewriteRule : String -> PDeclNoFC' nm
+       PRewriteRule : Bool -> String -> PDeclNoFC' nm
        PRunElabDecl : PTerm' nm -> PDeclNoFC' nm
        PDirective : Directive -> PDeclNoFC' nm
        PBuiltin : BuiltinType -> Name -> PDeclNoFC' nm

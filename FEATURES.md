@@ -68,6 +68,9 @@ Status reflects current state as of March 2026.
 The [universe level reference](docs/source/reference/universe.rst) describes
 symbolic bounds, the supported inference forms, and recursive definitions.
 
+The [definitional rewriting reference](docs/source/reference/pragmas.rst#definitional-rewrite-rules)
+describes the conversion budget and the fragment verified by `%rewrite_checked`.
+
 ## Dependency Graph
 
 ```text

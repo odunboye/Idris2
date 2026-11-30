@@ -1,0 +1,14 @@
+. ../../../testutils.sh
+
+# Build each rule provider on its own before checking the combined imports.
+idris2_no_clean --check RuleA.idr || exit 1
+idris2_no_clean --check RuleB.idr || exit 1
+idris2 --check Clash.idr
+idris2 --check ClashReverse.idr
+idris2 --check Good.idr
+idris2 --check DoubleRise.idr
+idris2 --check Increases.idr
+idris2 --check UnmatchedPremise.idr
+idris2_no_clean --check CheckedNat.idr || exit 1
+idris2 --check UncheckedMix.idr
+idris2_no_clean --check Join.idr || exit 1

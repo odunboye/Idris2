@@ -1243,8 +1243,9 @@ TTC GlobalDef where
 
 export
 TTC Transform where
-  toBuf (MkTransform {vars} n env lhs rhs)
+  toBuf (MkTransform {vars} checked n env lhs rhs)
       = do toBuf vars
+           toBuf checked
            toBuf n
            toBuf env
            toBuf lhs
@@ -1252,11 +1253,12 @@ TTC Transform where
 
   fromBuf
       = do vars <- fromBuf
+           checked <- fromBuf
            n <- fromBuf
            env <- fromBuf
            lhs <- fromBuf
            rhs <- fromBuf
-           pure (MkTransform {vars} n env lhs rhs)
+           pure (MkTransform {vars} checked n env lhs rhs)
 
 -- decode : Context -> Int -> (update : Bool) -> ContextEntry -> Core GlobalDef
 Core.Context.decode gam idx update (Coded ns bin)
