@@ -4,6 +4,8 @@
 #include "memoryManagement.h"
 #include "refc_util.h"
 
+#include <stdbool.h>
+
 #ifndef IDRIS2_NO_THREADS
 #include <pthread.h>
 
@@ -189,29 +191,26 @@ Value *idris2_tailcall_apply_closure(Value *_clos, Value *arg) {
   Value_Closure *newclos = idris2_mkClosure(
       clos->f, clos->arity, clos->filled + 1 /* expanding a payload */);
 
-  /* Relaxed load: we only need the threshold (<=1 vs >1) to decide whether
-   * to bump arg refcounts; the actual decrement below is the synchronising
-   * event. */
-  uint32_t rc = atomic_load_explicit(&clos->header.refCounter,
-                                     memory_order_relaxed);
-  if (rc <= 1) {
+  bool unique = atomic_load_explicit(&clos->header.refCounter,
+                                     memory_order_acquire) == 1;
+  if (unique) {
     memcpy(newclos->args, clos->args, sizeof(Value *) * clos->filled);
   } else {
-    // if the closure has multiple references, then apply newReference to
-    // arguments to avoid premature clearing of arguments
     for (int i = 0; i < clos->filled; ++i)
       newclos->args[i] = idris2_newReference(clos->args[i]);
   }
-  newclos->args[clos->filled] = arg; // add argument to new arglist
+  newclos->args[clos->filled] = arg;
 
-  /* Skip immortal values — see the matching comment in idris2_trampoline. */
-  if (rc != IDRIS2_VP_REFCOUNTER_MAX) {
-    uint32_t old = atomic_fetch_sub_explicit(&clos->header.refCounter, 1,
-                                             memory_order_acq_rel);
-    if (old == 1) {
-      idris2_cc_remove_if_buffered((Value *)clos);
-      IDRIS2_FREE(clos);
-    }
+  if (unique) {
+    /* The sole owner transferred the captures to newclos. Free its shell
+     * without dropping those references. */
+    idris2_cc_remove_if_buffered(_clos);
+    IDRIS2_FREE(clos);
+  } else {
+    /* The old closure still owns its original captures. Even if another
+     * caller releases its reference after our copy, the last release must
+     * drop those captures as part of the normal destructor. */
+    idris2_removeReference(_clos);
   }
 
   return (Value *)newclos;

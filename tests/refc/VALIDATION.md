@@ -95,6 +95,14 @@ runners. It retains eight workers, 10,000 cycles, and the same timeout.
 Timeout diagnostics include two time-separated progress samples, and a
 timeout still fails the gate.
 
+A subsequent Linux ASan/LeakSanitizer run reported leaked mutex and
+IORef captures from two workers sharing a partially applied closure.
+The direct `closure-concurrency` fixture reproduced the ownership
+failure by observing 241 remaining references where only one was
+expected. The last release of a copied-from closure now runs its
+normal destructor. The unique-owner path still transfers the captures
+to the new closure.
+
 ## Repeatable gate
 
 From the fork root, with its compiler and required libraries already built:

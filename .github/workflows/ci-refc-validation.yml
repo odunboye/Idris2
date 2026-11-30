@@ -54,7 +54,7 @@ jobs:
         run: |
           set -o pipefail
           export IDRIS2_PREFIX="$PWD/bootstrap-build" IDRIS2_DATA="$PWD/support"
-          python3 tests/refc/validate.py --sanitizer thread --instrument-dependencies --repeat 20 ioref-race cycle-finalizer cycle-liveness concurrency threads cycle_stress ffi-callback-concurrent 2>&1 | tee refc-stress.log
+          python3 tests/refc/validate.py --sanitizer thread --instrument-dependencies --repeat 20 closure-concurrency ioref-race cycle-finalizer cycle-liveness concurrency threads cycle_stress ffi-callback-concurrent 2>&1 | tee refc-stress.log
       - name: Preserve thread stress log
         if: always() && matrix.sanitizer == 'thread'
         uses: actions/upload-artifact@v4
