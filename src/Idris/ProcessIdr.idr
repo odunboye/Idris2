@@ -144,7 +144,7 @@ inferProjectionBound claim@(MkWithData cfc
     preservesLevel : List Name -> List (Name, Name) -> Name -> Bool
     preservesLevel names bindings levelParam =
       case lookup levelParam bindings of
-           Just pat => variable pat && (pat == levelParam || not (pat `elem` names))
+           Just pat => variable pat
            Nothing => False
 
     projectClause : List Name -> PTerm -> PTerm ->

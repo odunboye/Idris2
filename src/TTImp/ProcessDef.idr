@@ -13,6 +13,7 @@ import Core.Termination.CallGraph
 import Core.Transform
 import Core.Value
 import Core.UnifyState
+import Core.UnivSolver
 
 import Idris.REPL.Opts
 import Idris.Syntax
@@ -35,6 +36,7 @@ import TTImp.WithClause
 import Data.Either
 import Data.List
 import Data.String
+import Data.SortedMap
 import Data.Maybe
 import Libraries.Data.NameMap
 import Libraries.Data.WithDefault
@@ -120,6 +122,11 @@ extendEnv env p nest (Bind _ n (PLet fc c tmval tmty) sc) (Bind _ n' (PLet {}) t
       = extendEnv (Let fc c tmval tmty :: env) (Drop p) (weaken (dropName n nest)) sc tysc
 extendEnv env p nest tm ty
       = pure (_ ** (p, env, nest, tm, ty))
+
+restorePatternLevels : SortedMap Name UnivLevel -> Env Term scope -> Env Term scope
+restorePatternLevels _ [] = []
+restorePatternLevels names (binder :: rest) =
+  map (substUnivVarsInTerm names) binder :: restorePatternLevels names rest
 
 -- Find names which are applied to a function in a Rig1/Rig0 position,
 -- so that we know how they should be bound on the right hand side of the
@@ -307,7 +314,14 @@ checkLHS {vars} trans mult n opts nest env fc lhs_in
                               logTerm "declare.def.lhs" 3 "LHS term after dotting" res
                               pure res
 
-         pure (lhs, (vars' ** (sub', env', nest', lhstm', lhsty')))
+         let patternNames = mapMaybe restorePatternLevel
+                              (collectUVarNamesInTerm lhstm_lin ++ collectUVarNamesInTerm lhsty_lin)
+         if null patternNames
+            then pure (lhs, (vars' ** (sub', env', nest', lhstm', lhsty')))
+            else do let names = fromList patternNames
+                    pure (lhs, (vars' ** (sub', restorePatternLevels names env', nest',
+                                          substUnivVarsInTerm names lhstm',
+                                          substUnivVarsInTerm names lhsty')))
 
 -- Return whether any of the pattern variables are in a trivially empty
 -- type, where trivally empty means one of:

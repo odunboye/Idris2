@@ -1,0 +1,39 @@
+1/1: Building RecursiveLevels (RecursiveLevels.idr)
+2/2: Building RecursiveLevelsImport (RecursiveLevelsImport.idr)
+1/1: Building RecursiveLevelsRejected (RecursiveLevelsRejected.idr)
+Warning: RecursiveLevelsRejected.missingAnnotation was declared but never defined.
+
+RecursiveLevelsRejected:8:1--9:27
+ 8 | missingAnnotation : (steps : Nat) -> (u, v : Level) -> (a : Type (lsuc u)) ->
+ 9 |                     Type v
+
+Warning: RecursiveLevelsRejected.stronger was declared but never defined.
+
+RecursiveLevelsRejected:3:1--4:58
+ 3 | stronger : (steps : Nat) -> (u, v : Level) -> (a : Type (lsuc u)) ->
+ 4 |            {auto 0 bound : LevelLTE (lsuc u) v} -> Type v
+
+Error: While processing right hand side of stronger. Can't find an implementation for LevelLTE (LSuc (LSuc u)) v.
+
+RecursiveLevelsRejected:6:28--6:55
+ 2 |
+ 3 | stronger : (steps : Nat) -> (u, v : Level) -> (a : Type (lsuc u)) ->
+ 4 |            {auto 0 bound : LevelLTE (lsuc u) v} -> Type v
+ 5 | stronger Z u v a = a
+ 6 | stronger (S steps) u v a = stronger steps (lsuc u) v a
+                                ^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+Error: While processing right hand side of missingAnnotation. When unifying:
+    Type 1
+and:
+    Type
+Mismatch between: Type 1 and Type.
+
+RecursiveLevelsRejected:10:29--10:30
+ 06 | stronger (S steps) u v a = stronger steps (lsuc u) v a
+ 07 |
+ 08 | missingAnnotation : (steps : Nat) -> (u, v : Level) -> (a : Type (lsuc u)) ->
+ 09 |                     Type v
+ 10 | missingAnnotation Z u v a = a
+                                  ^
+

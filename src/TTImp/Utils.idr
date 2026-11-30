@@ -350,6 +350,8 @@ mutual
   substNames' bvar bound ps (IUpdate fc updates tm)
       = IUpdate fc (map (mapFieldUpdateTerm $ substNames' bvar bound ps) updates)
                    (substNames' bvar bound ps tm)
+  substNames' bvar bound ps (ITypeLevel fc level) =
+      ITypeLevel fc (substNames' bvar bound ps level)
   substNames' bvar bound ps tm = tm
 
   substNamesClause' : Bool -> List Name -> List (Name, RawImp) ->

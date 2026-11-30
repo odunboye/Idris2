@@ -158,12 +158,6 @@ initAssign cs =
   let vars = cs >>= \(l, r) => collectVars l ++ collectVars r
   in foldl (\a, n => if isJust (lookup n a) then a else insert n 0 a) empty vars
 
--- Count unique variables in constraints for fuel calculation.
-numVars : List (UnivLevel, UnivLevel) -> Nat
-numVars cs =
-  let vars = nub (cs >>= \(l, r) => collectVars l ++ collectVars r)
-  in length vars
-
 public export
 data UnivSolveError : Type where
   ||| Cyclic constraints: no fixpoint found within the iteration limit
@@ -190,7 +184,7 @@ solveUniverse cs =
   let assign0 = initAssign cs
       -- Bellman-Ford needs at most |V| iterations to converge.
       -- We add a generous multiplier for UMax decomposition overhead.
-      nv = numVars cs
+      nv = length (keys assign0)
       fuel = max (nv * (length cs + 1)) 10000
   in case solve fuel assign0 cs of
     Nothing => Left (CyclicUniverse cs)
@@ -368,6 +362,18 @@ mutual
       = PLet fc c (applyAssignToTerm assign val) (applyAssignToTerm assign ty)
   applyAssignToBinder assign (PVTy fc c ty)
       = PVTy fc c (applyAssignToTerm assign ty)
+
+-- Pattern names temporarily have their own namespace while the signature's
+-- parameters are still in scope. Restore them after extending the LHS environment.
+export
+patternLevelName : Name -> Name
+patternLevelName = NS (mkNamespace "$universe-pattern")
+
+export
+restorePatternLevel : Name -> Maybe (Name, UnivLevel)
+restorePatternLevel n@(NS ns original) =
+  if ns == mkNamespace "$universe-pattern" then Just (n, UVar original) else Nothing
+restorePatternLevel _ = Nothing
 
 -- Substitute a Name → UnivLevel map into a UnivLevel expression.
 -- Used to freshen UVar names at call sites (universe polymorphism).

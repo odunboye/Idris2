@@ -1,0 +1,4 @@
+. ../../../testutils.sh
+
+idris2 --check SwappedLevels.idr
+idris2 --check SwappedLevelsImport.idr

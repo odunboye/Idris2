@@ -1,0 +1,5 @@
+. ../../../testutils.sh
+
+idris2 --check RecursiveLevels.idr
+idris2 --check RecursiveLevelsImport.idr
+idris2 --check RecursiveLevelsRejected.idr

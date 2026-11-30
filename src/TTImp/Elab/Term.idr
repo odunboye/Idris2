@@ -29,6 +29,7 @@ import TTImp.Elab.Rewrite
 import TTImp.Elab.RunElab
 import TTImp.Elab.Search
 import TTImp.TTImp
+import TTImp.Utils
 
 %default covering
 
@@ -152,6 +153,21 @@ rawImpToUnivLevel _ (IPrimVal _ (BI n)) =
   pure (Just (natToLevel (integerToNat n)))
 rawImpToUnivLevel _ _ = pure Nothing
 
+-- A level in an outer type must continue to name the same binder even
+-- when the source reuses its spelling in an inner scope.
+avoidLevelShadow : {vars : _} -> {auto c : Ref Ctxt Defs} -> {auto u : Ref UST UState} ->
+                   Env Term vars -> FC -> Name -> RawImp -> Core (Name, RawImp)
+avoidLevelShadow env fc name body =
+  case defined name env of
+    Nothing => pure (name, body)
+    Just (MkIsDefined _ p) => do
+      defs <- get Ctxt
+      if !(isLevelType !(nf defs env (binderType (getBinder p env))))
+         then do fresh <- genVarName "levelBinder"
+                 let renamed = DN (nameRoot name) fresh
+                 pure (renamed, substNames [] [(name, IVar fc renamed)] body)
+         else pure (name, body)
+
 -- Main driver for checking terms, after implicits have been added.
 -- Implements 'checkImp' in TTImp.Elab.Check
 checkTerm : {vars : _} ->
@@ -180,14 +196,17 @@ checkTerm rig elabinfo nest env (IPi fc r p Nothing argTy retTy) exp
 checkTerm rig elabinfo nest env (IPi fc r p (Just (UN Underscore)) argTy retTy) exp
     = checkTerm rig elabinfo nest env (IPi fc r p Nothing argTy retTy) exp
 checkTerm rig elabinfo nest env (IPi fc r p (Just n) argTy retTy) exp
-    = checkPi rig elabinfo nest env fc r p n argTy retTy exp
+    = do (name, body) <- avoidLevelShadow env fc n retTy
+         checkPi rig elabinfo nest env fc r p name argTy body exp
 checkTerm rig elabinfo nest env (ILam fc r p (Just n) argTy scope) exp
-    = checkLambda rig elabinfo nest env fc r p n argTy scope exp
+    = do (name, body) <- avoidLevelShadow env fc n scope
+         checkLambda rig elabinfo nest env fc r p name argTy body exp
 checkTerm rig elabinfo nest env (ILam fc r p Nothing argTy scope) exp
     = do n <- genVarName "_"
          checkLambda rig elabinfo nest env fc r p n argTy scope exp
 checkTerm rig elabinfo nest env (ILet fc lhsFC r n nTy nVal scope) exp
-    = checkLet rig elabinfo nest env fc lhsFC r n nTy nVal scope exp
+    = do (name, body) <- avoidLevelShadow env lhsFC n scope
+         checkLet rig elabinfo nest env fc lhsFC r name nTy nVal body exp
 checkTerm rig elabinfo nest env (ICase fc opts scr scrty alts) exp
     = checkCase rig elabinfo nest env fc opts scr scrty alts exp
 checkTerm rig elabinfo nest env (ILocal fc nested scope) exp
