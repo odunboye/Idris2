@@ -38,6 +38,7 @@ import Idris.Syntax.TTC
 import Idris.Pretty
 import Idris.Doc.String
 
+import Data.List
 import Data.SortedMap
 import Data.String
 
@@ -62,12 +63,103 @@ missingIncremental ttcFile
                   pure False)
           (\error => pure False)
 
+-- Infer a bound for a single-clause projection of a type-valued argument.
+-- Work before installing the claim, so callers only ever see the qualified type.
+inferProjectionBound : {auto c : Ref Ctxt Defs} ->
+                       PDecl -> PDecl -> Core PDecl
+inferProjectionBound claim@(MkWithData cfc
+                       (PClaim (MkPClaim qty vis opts ty@(MkWithData tfc (MkPTy names doc original)))))
+                     (MkWithData _ (PDef [MkPatClause fc lhs (PRef _ result) []])) =
+  case infer original of
+    Nothing => pure claim
+    Just (name, lower, upper, levelTypes) => do
+      defs <- get Ctxt
+      builtinLevels <- traverse (\n =>
+        case !(lookupCtxtName n (gamma defs)) of
+          [(_, _, def)] => pure (fullname def == builtin "Level")
+          _ => pure False) levelTypes
+      evidenceType <- lookupCtxtExact (builtin "LevelLTE") (gamma defs)
+      if isJust evidenceType && all id builtinLevels
+         then do let evidence = papply fc (PRef fc (builtin "LevelLTE"))
+                                   [PBracketed fc lower, PBracketed fc upper]
+                 let qualified = appendBound evidence original
+                 recordWarning (GenericWarn fc
+                   "Inferred universe bound in \{show name}: \{show qualified}")
+                 let newType = MkWithData tfc (MkPTy names doc qualified)
+                 pure (MkWithData cfc (PClaim (MkPClaim qty vis opts newType)))
+         else pure claim
+  where
+    builtin : String -> Name
+    builtin root = NS builtinNS (UN (Basic root))
+
+    arguments : PTerm -> List Name -> Maybe (Name, List Name)
+    arguments (PApp _ f (PRef _ n)) args = arguments f (n :: args)
+    arguments (PRef _ n) args = Just (n, args)
+    arguments _ _ = Nothing
+
+    signature : PTerm -> Maybe (List (Name, PTerm), PTerm)
+    signature (NewPi (MkWithData _
+                (MkPBinderScope (MkPBinder Explicit (MkBasicMultiBinder _ ns ty)) rest))) =
+      do (args, out) <- signature rest
+         pure (map (\n => (n.val, ty)) (forget ns) ++ args, out)
+    signature (NewPi {}) = Nothing
+    signature (PPi _ _ Explicit (Just n) ty rest) =
+      do (args, out) <- signature rest
+         pure ((n, ty) :: args, out)
+    signature (PPi {}) = Nothing
+    signature out = Just ([], out)
+
+    level : PTerm -> Maybe (Name, PTerm)
+    level tm@(PRef _ n) = Just (n, tm)
+    level (PBracketed _ tm) = level tm
+    level (PApp loc (PRef _ n) arg) =
+      if n == UN (Basic "lsuc") || n == builtin "lsuc"
+         then do (root, checked) <- level arg
+                 pure (root, PApp loc (PRef loc (builtin "lsuc")) checked)
+         else Nothing
+    level _ = Nothing
+
+    levelType : List (Name, PTerm) -> Name -> Maybe Name
+    levelType args n =
+      case lookup n args of
+           Just (PRef _ ty) => if ty `elem` map fst args then Nothing else Just ty
+           _ => Nothing
+
+    infer : PTerm -> Maybe (Name, PTerm, PTerm, List Name)
+    infer signatureTerm = do
+      (fname, patterns) <- arguments lhs []
+      guard (ty.nameList == [fname])
+      (args, PApp _ (PType _) upper) <- signature signatureTerm | _ => Nothing
+      let names = map fst args
+      guard (names == patterns && length names == length (nub names))
+      PApp _ (PType _) lower <- lookup result args | _ => Nothing
+      (l, lowerBound) <- level lower
+      (r, upperBound) <- level upper
+      -- Distinct parameters can always satisfy a finite successor bound.
+      -- Same-parameter comparisons remain with the ordinary checker.
+      guard (l /= r)
+      -- This first pass has no additional parameters, including an
+      -- already-declared proof that the body can use.
+      guard (length names == 3)
+      lt <- levelType args l
+      rt <- levelType args r
+      pure (fname, lowerBound, upperBound, [lt, rt])
+
+    appendBound : PTerm -> PTerm -> PTerm
+    appendBound evidence (NewPi (MkWithData pfc (MkPBinderScope binder rest))) =
+      NewPi (MkWithData pfc (MkPBinderScope binder (appendBound evidence rest)))
+    appendBound evidence (PPi pfc qty info name arg rest) =
+      PPi pfc qty info name arg (appendBound evidence rest)
+    appendBound evidence ret =
+      PPi fc erased AutoImplicit (Just (MN "universeBound" 0)) evidence ret
+inferProjectionBound claim _ = pure claim
+
 processDecls : {auto c : Ref Ctxt Defs} ->
                {auto u : Ref UST UState} ->
                {auto s : Ref Syn SyntaxInfo} ->
                {auto m : Ref MD Metadata} ->
                {auto o : Ref ROpts REPLOpts} ->
-               List PDecl -> Core (List Error)
+               Bool -> List PDecl -> Core (List Error)
 
 processDecl : {auto c : Ref Ctxt Defs} ->
               {auto u : Ref UST UState} ->
@@ -80,10 +172,10 @@ processDecl : {auto c : Ref Ctxt Defs} ->
 -- This should give us better error recovery (the whole block won't fail
 -- as soon as one of the definitions fails)
 processDecl (MkWithData _ $ PNamespace ns ps)
-    = withExtendedNS ns $ processDecls ps
+    = withExtendedNS ns $ processDecls True ps
 processDecl (MkWithData _ $ PMutual ps)
     = let (tys, defs) = splitMutual ps in
-      processDecls (tys ++ defs)
+      processDecls False (tys ++ defs)
 
 processDecl decl
     = catch (do impdecls <- desugarDecl [] decl
@@ -92,11 +184,20 @@ processDecl decl
             (\err => do giveUpConstraints -- or we'll keep trying...
                         pure [err])
 
-processDecls decls
-    = do errs <- concat <$> traverse processDecl decls
+processDecls infer decls
+    = do errs <- sequential decls
          Nothing <- checkDelayedHoles
              | Just err => pure (if null errs then [err] else errs)
          pure errs
+  where
+    sequential : List PDecl -> Core (List Error)
+    sequential [] = pure []
+    sequential (decl :: rest) =
+      do decl <- case rest of
+                      next :: _ => if infer then inferProjectionBound decl next else pure decl
+                      [] => pure decl
+         errors <- processDecl decl
+         pure (errors ++ !(sequential rest))
 
 -- Names intentionally forward-declared in the compiler source
 -- and defined in a later module.  Suppressed from NeverDefined.
@@ -506,7 +607,7 @@ processMod sourceFileName ttcFileName msg sourcecode origin
 --                 traverse (\x => setVisibility emptyFC x Private) (hiddenNames defs)
                 setNS (miAsNamespace ns)
                 errs <- logTime 2 "Processing decls" $
-                            processDecls (decls mod)
+                            processDecls True (decls mod)
                 logTime 3 "Checking never-defined declarations" $
                     checkNeverDefined
                 totErrs <- logTime 3 ("Totality check overall")
