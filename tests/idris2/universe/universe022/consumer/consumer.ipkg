@@ -1,0 +1,5 @@
+package universe-consumer
+version = 0.1.0
+depends = universe-provider
+sourcedir = "src"
+modules = PairConsumer

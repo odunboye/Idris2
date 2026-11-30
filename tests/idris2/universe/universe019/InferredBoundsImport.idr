@@ -15,3 +15,15 @@ higherOrder = useChain chain
 
 caseGood : Type 2
 caseGood = chainCase False lzero (lsuc lzero) (lsuc (lsuc lzero)) (Type 0)
+
+clausesGood : Type 2
+clausesGood = chainClauses True lzero (lsuc lzero) (lsuc (lsuc lzero)) (Type 0)
+
+directGood : Type 1
+directGood = directCase False lzero (lsuc lzero) Nat
+
+bothGood : Type 2
+bothGood = forwardBoth lzero (lsuc lzero) (lsuc (lsuc lzero)) (Type 0)
+
+maxGood : Type 1
+maxGood = forwardMax lzero (lsuc lzero) (lsuc lzero) (Type 0)

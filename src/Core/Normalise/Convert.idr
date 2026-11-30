@@ -12,6 +12,8 @@ import Core.Transform
 import Core.UnivSolver
 import Core.Value
 
+import Data.SortedMap
+
 import Libraries.Data.NatSet
 import Libraries.Data.List.SizeOf
 
@@ -489,7 +491,16 @@ mutual
              if bok
                 then do bsc <- sc defs c
                         bsc' <- sc' defs c
-                        convGen q i defs env bsc bsc'
+                        levelParam <- if x == x' then pure False
+                                        else levelTypeNF !(evalClosure defs (binderType b))
+                        if levelParam
+                           then do empty <- clearDefs defs
+                                   left <- quote empty env bsc
+                                   right <- quote empty env bsc'
+                                   let left = substUnivVarsInTerm (singleton x (UVar var)) left
+                                   let right = substUnivVarsInTerm (singleton x' (UVar var)) right
+                                   convGen q i defs env !(nf defs env left) !(nf defs env right)
+                           else convGen q i defs env bsc bsc'
                 else pure False
 
     convGen q i defs env tmx@(NBind fc x (Lam fc' c ix tx) scx) tmy

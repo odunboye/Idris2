@@ -20,6 +20,7 @@ This is a placeholder, to get set up with readthedocs.
    documenting
    envvars
    records
+   universe
    literate
    overloadedlit
    operators

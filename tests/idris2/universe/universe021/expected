@@ -27,7 +27,7 @@ Error: While processing right hand side of missingAnnotation. When unifying:
     Type 1
 and:
     Type
-Mismatch between: Type 1 and Type.
+Universe level error: (u+1) is not <= v
 
 RecursiveLevelsRejected:10:29--10:30
  06 | stronger (S steps) u v a = stronger steps (lsuc u) v a

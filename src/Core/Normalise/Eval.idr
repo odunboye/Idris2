@@ -596,6 +596,12 @@ evalClosureWithOpts defs opts (MkClosure _ locs env tm)
 evalClosureWithOpts defs opts (MkNFClosure _ env nf)
     = applyToStack defs opts env nf []
 
+-- Level is also provided by legacy modules that build without Prelude.
+export
+levelTypeNF : {auto c : Ref Ctxt Defs} -> NF vars -> Core Bool
+levelTypeNF (NTCon _ n _ _) = pure (nameRoot !(toFullNames n) == "Level")
+levelTypeNF _ = pure False
+
 export
 nf : {auto c : Ref Ctxt Defs} ->
      {vars : _} ->

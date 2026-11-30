@@ -1,0 +1,5 @@
+. ../../../testutils.sh
+
+idris2_no_clean --install provider/provider.ipkg > /dev/null || exit 1
+idris2 --build consumer/consumer.ipkg
+(cd consumer/src && idris2 -p universe-provider --check PairConsumerBad.idr)

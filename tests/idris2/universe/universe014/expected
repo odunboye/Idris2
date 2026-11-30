@@ -58,7 +58,7 @@ Error: While processing right hand side of failingBinder. When unifying:
     Type 1
 and:
     Type
-Mismatch between: Type 1 and Type.
+Universe level error: (RigidLevel.{u:1}+1) is not <= l
 
 RigidLevel:4:17--4:21
  1 | module RigidLevel

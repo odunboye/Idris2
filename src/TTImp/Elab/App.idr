@@ -3,6 +3,7 @@ module TTImp.Elab.App
 import Core.Env
 import Core.Metadata
 import Core.Options
+import Core.TT.Traversals
 import Core.Unify
 import Core.UnivSolver
 import Core.Value
@@ -274,14 +275,31 @@ isHole _ = False
 -- Also recognise the Level type defined in legacy modules without Prelude.
 export
 isLevelType : {auto c : Ref Ctxt Defs} -> NF vars -> Core Bool
-isLevelType (NTCon _ n _ _) = pure (nameRoot !(toFullNames n) == "Level")
-isLevelType _ = pure False
+isLevelType = levelTypeNF
 
 isLevelClosureFull : {vars : _} -> {auto c : Ref Ctxt Defs} ->
                      Defs -> Closure vars -> Core Bool
 isLevelClosureFull defs cl = isLevelType !(evalClosure defs cl)
 
-instantiateLevel : {vars : _} -> {auto c : Ref Ctxt Defs} ->
+-- Rename a remaining parameter before inserting a level that refers to a
+-- caller variable with the same name. Keep its displayed name for named args.
+protectLevelArguments : {scope : _} -> {auto c : Ref Ctxt Defs} ->
+                        {auto u : Ref UST UState} ->
+                        List Name -> Term scope -> Core (Term scope)
+protectLevelArguments [] tm = pure tm
+protectLevelArguments free tm = mapTermM renameBinder tm
+  where
+    renameBinder : {vars : _} -> Term vars -> Core (Term vars)
+    renameBinder (Bind fc n binder body) =
+      if n `elem` free
+         then do fresh <- genVarName "levelParameter"
+                 let renamed = DN (nameRoot n) fresh
+                 let body = substUnivVarsInTerm (singleton n (UVar renamed)) body
+                 pure (Bind fc renamed binder (compatTerm (Ext Pre) body))
+         else pure (Bind fc n binder body)
+    renameBinder other = pure other
+
+instantiateLevel : {vars : _} -> {auto c : Ref Ctxt Defs} -> {auto u : Ref UST UState} ->
                    FC -> Defs -> Env Term vars -> Name ->
                    Maybe UnivLevel -> NF vars -> Core (NF vars)
 instantiateLevel fc defs env binder level scope
@@ -289,7 +307,8 @@ instantiateLevel fc defs env binder level scope
          tm <- quote empty env scope
          if binder `elem` collectUVarNamesInTerm tm
             then case level of
-                   Just value => nf defs env (substUnivVarsInTerm (singleton binder value) tm)
+                   Just value => do guarded <- protectLevelArguments (requirementNames (value, UZero)) tm
+                                    nf defs env (substUnivVarsInTerm (singleton binder value) guarded)
                    Nothing => throw (GenericMsg fc "Cannot determine the universe level from this argument")
             else pure scope
 
@@ -764,7 +783,13 @@ mutual
 
   export
   findNamed : Name -> List (Name, a) -> Maybe ((Name, a), List (Name, a))
-  findNamed n = findAndDeleteBy $ (== n) . fst
+  findNamed n = findAndDeleteBy $ matches . fst
+    where
+      matches : Name -> Bool
+      matches actual =
+        case n of
+             DN display (MN "levelParameter" _) => actual == n || actual == UN (Basic display)
+             _ => actual == n
 
   export
   findBindAllExpPattern : List (Name, a) -> Maybe a

@@ -41,6 +41,16 @@ InferredBound:30:1--30:55
 
 2/2: Building InferredBoundImport (InferredBoundImport.idr)
 2/2: Building InferredBoundRejected (InferredBoundRejected.idr)
+Warning: Inferred universe bound in inferredStricter: ( u, v: Level) -> ( a: Type (lsuc u)) -> {auto 0 {universeBound:1} : Builtin.LevelLTE (Builtin.lsuc (Builtin.lsuc u)) (v)} -> Type v
+
+InferredBoundRejected:25:1--25:40
+ 21 |            {auto 0 bound : LevelLTE (lsuc (lsuc u)) v} -> Type v
+ 22 | stricter u v a = Nat
+ 23 |
+ 24 | inferredStricter : (u, v : Level) -> (a : Type (lsuc u)) -> Type v
+ 25 | inferredStricter u v a = stricter u v a
+      ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
 Warning: InferredBoundRejected.bad was declared but never defined.
 
 InferredBoundRejected:5:1--5:13
@@ -93,43 +103,43 @@ InferredBoundRejected:17:1--17:20
 
 Warning: InferredBoundRejected.letBad was declared but never defined.
 
-InferredBoundRejected:27:1--27:16
- 23 |
- 24 | wrongBound : (u, v : Level) -> (a : Type (lsuc u)) -> Type v
- 25 | wrongBound u v a = stricter u v a
- 26 |
- 27 | letBad : Type 0
+InferredBoundRejected:33:1--33:16
+ 29 |
+ 30 | wrongBound : Type 1
+ 31 | wrongBound = inferredStricter lzero (lsuc lzero) (Type 0)
+ 32 |
+ 33 | letBad : Type 0
       ^^^^^^^^^^^^^^^
 
 Warning: InferredBoundRejected.letEscape was declared but never defined.
 
-InferredBoundRejected:30:1--30:60
- 26 |
- 27 | letBad : Type 0
- 28 | letBad = forwardLet lzero lzero (Type 0)
- 29 |
- 30 | letEscape : (u, v : Level) -> (a : Type (lsuc u)) -> Type v
+InferredBoundRejected:36:1--36:60
+ 32 |
+ 33 | letBad : Type 0
+ 34 | letBad = forwardLet lzero lzero (Type 0)
+ 35 |
+ 36 | letEscape : (u, v : Level) -> (a : Type (lsuc u)) -> Type v
       ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
 
 Warning: InferredBoundRejected.otherGoal was declared but never defined.
 
-InferredBoundRejected:37:1--37:60
- 33 | needsVoid : (u, v : Level) -> (a : Type (lsuc u)) ->
- 34 |             {auto 0 missing : Void} -> Type v
- 35 | needsVoid u v a = Nat
- 36 |
- 37 | otherGoal : (u, v : Level) -> (a : Type (lsuc u)) -> Type v
+InferredBoundRejected:43:1--43:60
+ 39 | needsVoid : (u, v : Level) -> (a : Type (lsuc u)) ->
+ 40 |             {auto 0 missing : Void} -> Type v
+ 41 | needsVoid u v a = Nat
+ 42 |
+ 43 | otherGoal : (u, v : Level) -> (a : Type (lsuc u)) -> Type v
       ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
 
 Warning: InferredBoundRejected.wrongBound was declared but never defined.
 
-InferredBoundRejected:24:1--24:61
- 20 | stricter : (u, v : Level) -> (a : Type (lsuc u)) ->
- 21 |            {auto 0 bound : LevelLTE (lsuc (lsuc u)) v} -> Type v
- 22 | stricter u v a = Nat
- 23 |
- 24 | wrongBound : (u, v : Level) -> (a : Type (lsuc u)) -> Type v
-      ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+InferredBoundRejected:30:1--30:20
+ 26 |
+ 27 | validStricter : Type 2
+ 28 | validStricter = inferredStricter lzero (lsuc (lsuc lzero)) (Type 0)
+ 29 |
+ 30 | wrongBound : Type 1
+      ^^^^^^^^^^^^^^^^^^^
 
 Error: While processing right hand side of bad. Can't find an implementation for LevelLTE (LSuc LZero) LZero.
 
@@ -159,7 +169,7 @@ Error: While processing right hand side of badCycle. When unifying:
     Type 1
 and:
     Type
-Mismatch between: Type 1 and Type.
+Universe level error: (u+1) is not <= u
 
 InferredBoundRejected:12:16--12:17
  08 | escape : (u, v : Level) -> (a : Type (lsuc u)) -> Type v
@@ -189,24 +199,24 @@ InferredBoundRejected:18:14--18:42
  18 | forwardBad = forward lzero lzero (Type 0)
                    ^^^^^^^^^^^^^^^^^^^^^^^^^^^^
 
-Error: While processing right hand side of wrongBound. Can't find an implementation for LevelLTE (LSuc (LSuc u)) v.
+Error: While processing right hand side of wrongBound. Can't find an implementation for LevelLTE (LSuc (LSuc LZero)) (LSuc LZero).
 
-InferredBoundRejected:25:20--25:34
- 21 |            {auto 0 bound : LevelLTE (lsuc (lsuc u)) v} -> Type v
- 22 | stricter u v a = Nat
- 23 |
- 24 | wrongBound : (u, v : Level) -> (a : Type (lsuc u)) -> Type v
- 25 | wrongBound u v a = stricter u v a
-                         ^^^^^^^^^^^^^^
+InferredBoundRejected:31:14--31:58
+ 27 | validStricter : Type 2
+ 28 | validStricter = inferredStricter lzero (lsuc (lsuc lzero)) (Type 0)
+ 29 |
+ 30 | wrongBound : Type 1
+ 31 | wrongBound = inferredStricter lzero (lsuc lzero) (Type 0)
+                   ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
 
 Error: While processing right hand side of letBad. Can't find an implementation for LevelLTE (LSuc LZero) LZero.
 
-InferredBoundRejected:28:10--28:41
- 24 | wrongBound : (u, v : Level) -> (a : Type (lsuc u)) -> Type v
- 25 | wrongBound u v a = stricter u v a
- 26 |
- 27 | letBad : Type 0
- 28 | letBad = forwardLet lzero lzero (Type 0)
+InferredBoundRejected:34:10--34:41
+ 30 | wrongBound : Type 1
+ 31 | wrongBound = inferredStricter lzero (lsuc lzero) (Type 0)
+ 32 |
+ 33 | letBad : Type 0
+ 34 | letBad = forwardLet lzero lzero (Type 0)
                ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
 
 Error: While processing right hand side of letEscape. When unifying:
@@ -215,21 +225,21 @@ and:
     Level -> Level -> Type 1 -> Type
 Mismatch between: {auto 0 _ : LevelLTE (lsuc u) v} -> Type and Type.
 
-InferredBoundRejected:31:13--31:23
- 27 | letBad : Type 0
- 28 | letBad = forwardLet lzero lzero (Type 0)
- 29 |
- 30 | letEscape : (u, v : Level) -> (a : Type (lsuc u)) -> Type v
- 31 | letEscape = forwardLet
+InferredBoundRejected:37:13--37:23
+ 33 | letBad : Type 0
+ 34 | letBad = forwardLet lzero lzero (Type 0)
+ 35 |
+ 36 | letEscape : (u, v : Level) -> (a : Type (lsuc u)) -> Type v
+ 37 | letEscape = forwardLet
                   ^^^^^^^^^^
 
 Error: While processing right hand side of otherGoal. Can't find an implementation for Void.
 
-InferredBoundRejected:38:32--38:47
- 34 |             {auto 0 missing : Void} -> Type v
- 35 | needsVoid u v a = Nat
- 36 |
- 37 | otherGoal : (u, v : Level) -> (a : Type (lsuc u)) -> Type v
- 38 | otherGoal u v a = let result = needsVoid u v a in result
+InferredBoundRejected:44:32--44:47
+ 40 |             {auto 0 missing : Void} -> Type v
+ 41 | needsVoid u v a = Nat
+ 42 |
+ 43 | otherGoal : (u, v : Level) -> (a : Type (lsuc u)) -> Type v
+ 44 | otherGoal u v a = let result = needsVoid u v a in result
                                      ^^^^^^^^^^^^^^^
 

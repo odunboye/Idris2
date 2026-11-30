@@ -1,0 +1,12 @@
+1/1: Building PairConsumer (src/PairConsumer.idr)
+1/1: Building PairConsumerBad (PairConsumerBad.idr)
+Error: While processing type of example. Can't find an implementation for LevelLTE (LSuc LZero) LZero.
+
+PairConsumerBad:5:11--5:38
+ 1 | module PairConsumerBad
+ 2 |
+ 3 | import UniversePair
+ 4 |
+ 5 | example : boundedPair lzero lzero Nat
+               ^^^^^^^^^^^^^^^^^^^^^^^^^^^
+

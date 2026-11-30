@@ -44,7 +44,7 @@ Error: While processing right hand side of shadowBad. When unifying:
     Type
 and:
     Type
-Mismatch between: Type and Type.
+Universe level error: u is not <= v
 
 SwappedLevelsImport:18:40--18:41
  14 | shadowGood : Type 1

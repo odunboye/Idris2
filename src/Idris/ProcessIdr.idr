@@ -74,14 +74,16 @@ inferProjectionBound : {auto c : Ref Ctxt Defs} ->
 inferProjectionBound claim@(MkWithData cfc
                        (PClaim (MkPClaim qty vis opts ty@(MkWithData tfc (MkPTy names doc original)))))
                      body@(MkWithData _ (PDef (MkPatClause fc lhs rhs [] :: clauses))) =
-  case probeParameters original of
-    Just (name, params) => do
-      defs <- get Ctxt
-      levelNames <- filterM (isLevelBinder defs) params
-      if null levelNames
-         then inferSimple
-         else inferBody name (map fst levelNames) [] []
-    Nothing => inferSimple
+  case !(inferSimple) of
+    Just inferred => pure inferred
+    Nothing => case probeParameters original of
+      Just (name, params, bindings) => do
+        defs <- get Ctxt
+        levelNames <- filterM (isLevelBinder defs) params
+        if null levelNames
+           then pure claim
+           else inferBody name (map fst levelNames) bindings []
+      Nothing => pure claim
   where
     builtin : String -> Name
     builtin root = NS builtinNS (UN (Basic root))
@@ -171,6 +173,16 @@ inferProjectionBound claim@(MkWithData cfc
 
     callLevel : {scope : _} -> List Name -> Term scope -> Core (Maybe UnivLevel)
     callLevel mapping (Local _ _ idx _) = pure (UVar <$> head' (drop idx mapping))
+    callLevel _ (Ref _ _ n) = do
+      full <- getFullName n
+      pure (if full == builtin "lzero" || full == builtin "LZero" then Just UZero else Nothing)
+    callLevel mapping (App _ (App _ (Ref _ _ n) l) r) = do
+      full <- getFullName n
+      if full == builtin "lmax" || full == builtin "LMax"
+         then do lower <- callLevel mapping l
+                 upper <- callLevel mapping r
+                 pure (UMax <$> lower <*> upper)
+         else pure Nothing
     callLevel mapping (App _ (Ref _ _ n) k) =
       do full <- getFullName n
          if full == builtin "lsuc" || full == builtin "LSuc"
@@ -208,15 +220,27 @@ inferProjectionBound claim@(MkWithData cfc
     readGoal names (Bind _ n (Let {}) body) = readGoal (n :: names) body
     readGoal names goal = readProof names goal
 
-    missingBound : Error -> Core (Maybe (FC, (UnivLevel, UnivLevel)))
+    missingBound : Error -> Core (Maybe (UnivLevel, UnivLevel))
     missingBound (InRHS _ _ err) = missingBound err
-    missingBound (CantSolveGoal {vars} loc _ _ goal _) =
-      map (map (loc,)) (readGoal vars goal)
+    missingBound (WhenUnifying _ _ _ _ _ err) = missingBound err
+    missingBound (CantSolveGoal {vars} _ _ _ goal _) = readGoal vars goal
+    missingBound (UniverseInconsistency _ l r "") = pure (Just (l, r))
     missingBound _ = pure Nothing
 
+    rebaseBound : List (FC, List (Name, Name)) -> Error ->
+                  Core (Maybe (UnivLevel, UnivLevel))
+    rebaseBound bindings err@(InRHS loc _ _) =
+      case lookup loc bindings of
+        Just names => do
+          let renaming = fromList (map (\(actual, formal) => (actual, UVar formal)) names)
+          map (map (\(l, r) => (substUnivLevel renaming l, substUnivLevel renaming r)))
+              (missingBound err)
+        Nothing => pure Nothing
+    rebaseBound _ _ = pure Nothing
+
     -- Discard the staged context and all elaborator metadata after each trial.
-    probeBound : PDecl -> Core (Either (Maybe (FC, (UnivLevel, UnivLevel))) ())
-    probeBound candidate = do
+    probeBound : List (FC, List (Name, Name)) -> PDecl -> Core (Either (Maybe (UnivLevel, UnivLevel)) ())
+    probeBound bindings candidate = do
       ust <- get UST
       syn <- get Syn
       md <- get MD
@@ -230,7 +254,7 @@ inferProjectionBound claim@(MkWithData cfc
         (pure . Just)
       result <- catch (case err of
                          Nothing => pure (Right ())
-                         Just e => Left <$> missingBound e)
+                         Just e => Left <$> rebaseBound bindings e)
                       (const (pure (Left Nothing)))
       log "unify" 3 "Universe bound probe: \{show err}"
       put UST ust
@@ -242,11 +266,15 @@ inferProjectionBound claim@(MkWithData cfc
 
     -- Only retry syntax that cannot run elaborator scripts or declarations.
     probeTerm : Name -> PTerm -> Bool
-    probeTerm fn (PRef _ n) = n /= fn
+    probeTerm fn (PRef _ n) = nameRoot n /= nameRoot fn
     probeTerm fn (PApp _ op arg) = probeTerm fn op && probeTerm fn arg
+    probeTerm fn (PNamedApp _ op _ arg) = probeTerm fn op && probeTerm fn arg
+    probeTerm fn (PAutoApp _ op arg) = probeTerm fn op && probeTerm fn arg
+    probeTerm fn (PIfThenElse _ test yes no) =
+      probeTerm fn test && probeTerm fn yes && probeTerm fn no
     probeTerm fn (PBracketed _ tm) = probeTerm fn tm
-    probeTerm fn (PLet _ _ (PRef _ _) (PImplicit _) value scope []) =
-      probeTerm fn value && probeTerm fn scope
+    probeTerm fn (PLet _ _ (PRef _ _) (PImplicit _) value rest []) =
+      probeTerm fn value && probeTerm fn rest
     probeTerm fn (PCase _ [] scrutinee branches) =
       probeTerm fn scrutinee &&
         all (\case
@@ -257,21 +285,23 @@ inferProjectionBound claim@(MkWithData cfc
     probeTerm _ (PPrimVal _ _) = True
     probeTerm _ _ = False
 
-    probeBody : PTerm -> Bool
-    probeBody (PLet {}) = True
-    probeBody (PCase {}) = True
-    probeBody _ = False
+    probeClause : Name -> List Name -> PClause -> Maybe (FC, List (Name, Name))
+    probeClause fn formals (MkPatClause loc lhs body []) = do
+      (name, patterns) <- arguments lhs []
+      guard (name == fn && length patterns == length formals &&
+             length patterns == length (nub patterns) && probeTerm fn body)
+      pure (loc, filter (variable . fst) (zip patterns formals))
+    probeClause _ _ _ = Nothing
 
-    probeParameters : PTerm -> Maybe (Name, List (Name, PTerm))
+    probeParameters : PTerm -> Maybe (Name, List (Name, PTerm), List (FC, List (Name, Name)))
     probeParameters sig = do
-      guard (probeBody rhs)
-      guard (null clauses && null opts)
-      (fn, patterns) <- arguments lhs []
+      guard (null opts)
+      (fn, _) <- arguments lhs []
       guard (ty.nameList == [fn])
       (params, result) <- signature sig
-      guard (patterns == map fst params && length patterns == length (nub patterns))
-      guard (probeTerm fn rhs && probeTerm fn result && all (probeTerm fn . snd) params)
-      pure (fn, params)
+      guard (probeTerm fn result && all (probeTerm fn . snd) params)
+      bindings <- traverse (probeClause fn (map fst params)) (MkPatClause fc lhs rhs [] :: clauses)
+      pure (fn, params, bindings)
 
     isLevelBinder : Defs -> (Name, PTerm) -> Core Bool
     isLevelBinder defs (_, PRef _ n) =
@@ -283,9 +313,14 @@ inferProjectionBound claim@(MkWithData cfc
     surfaceLevel : UnivLevel -> PTerm
     surfaceLevel UZero = PRef fc (builtin "lzero")
     surfaceLevel (UVar n) = PRef fc n
-    surfaceLevel (USucc u) = papply fc (PRef fc (builtin "lsuc")) [surfaceLevel u]
+    surfaceLevel (USucc u) = papply fc (PRef fc (builtin "lsuc")) [operand u]
+      where
+        operand : UnivLevel -> PTerm
+        operand u@(USucc _) = PBracketed fc (surfaceLevel u)
+        operand u@(UMax _ _) = PBracketed fc (surfaceLevel u)
+        operand u = surfaceLevel u
     surfaceLevel (UMax l r) = papply fc (PRef fc (builtin "lmax"))
-                                      [surfaceLevel l, surfaceLevel r]
+                                      [PBracketed fc (surfaceLevel l), PBracketed fc (surfaceLevel r)]
 
     appendBound : Nat -> PTerm -> PTerm -> PTerm
     appendBound idx evidence (NewPi (MkWithData pfc (MkPBinderScope binder rest))) =
@@ -311,17 +346,18 @@ inferProjectionBound claim@(MkWithData cfc
             Left _ => False
             Right _ => True
 
-    inferBody : Name -> List Name -> List FC -> List (UnivLevel, UnivLevel) -> Core PDecl
-    inferBody fn params seen bounds = do
+    inferBody : Name -> List Name -> List (FC, List (Name, Name)) ->
+                List (UnivLevel, UnivLevel) -> Core PDecl
+    inferBody fn params bindings bounds = do
       let qualified = qualify bounds
-      result <- probeBound (qualifiedClaim qualified)
+      result <- probeBound bindings (qualifiedClaim qualified)
       case result of
         Right () => if null bounds then pure claim else publish fn qualified
-        Left (Just (loc, bound)) =>
-          if not (loc `elem` seen) && not (bound `elem` bounds) &&
+        Left (Just bound) =>
+          if not (bound `elem` bounds) &&
              all (\n => n `elem` params) (requirementNames bound) &&
              satisfiable params (bound :: bounds)
-             then inferBody fn params (loc :: seen) (bounds ++ [bound])
+             then inferBody fn params bindings (bounds ++ [bound])
              else pure claim
         Left Nothing => pure claim
 
@@ -352,10 +388,10 @@ inferProjectionBound claim@(MkWithData cfc
       pure (fname, (lowerBound, upperBound), (lowerLevel, upperLevel), types,
             catMaybes (call :: otherCalls))
 
-    inferSimple : Core PDecl
+    inferSimple : Core (Maybe PDecl)
     inferSimple =
       case infer original of
-        Nothing => pure claim
+        Nothing => pure Nothing
         Just (name, (lower, upper), relation, parameterTypes, calls) => do
           defs <- get Ctxt
           resolvedTypes <- traverse (\(n, expected) =>
@@ -369,8 +405,8 @@ inferProjectionBound claim@(MkWithData cfc
           if inferred
              then let evidence = papply fc (PRef fc (builtin "LevelLTE"))
                                       [PBracketed fc lower, PBracketed fc upper]
-                   in publish name (appendBound 0 evidence original)
-             else pure claim
+                   in Just <$> publish name (appendBound 0 evidence original)
+             else pure Nothing
 
 inferProjectionBound claim _ = pure claim
 

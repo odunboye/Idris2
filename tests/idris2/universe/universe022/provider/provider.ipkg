@@ -1,0 +1,4 @@
+package universe-provider
+version = 0.1.0
+sourcedir = "src"
+modules = UniversePair

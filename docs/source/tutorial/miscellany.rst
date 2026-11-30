@@ -146,7 +146,7 @@ so internally there is a *hierarchy* of types (or *universes*):
     Type : Type 1 : Type 2 : Type 3 : ...
 
 Universes are *cumulative*, that is, if ``x : Type n`` we can also have
-that ``x : Type m``, as long as ``n < m``. The typechecker generates
+that ``x : Type m``, as long as ``n <= m``. The typechecker generates
 such universe constraints and reports an error if any inconsistencies
 are found. Ordinarily, a programmer does not need to worry about this,
 but it does prevent (contrived) programs such as the following:

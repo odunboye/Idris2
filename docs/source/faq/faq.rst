@@ -319,16 +319,12 @@ function.
 Does Idris have universe polymorphism? What is the type of ``Type``?
 ====================================================================
 
-Idris 2 currently implements ``Type : Type``. Don't worry, this will not be the
-case forever! For Idris 1, the FAQ answered this question as follows:
+Idris 2 has a cumulative universe hierarchy. For example, ``Type 0``
+has type ``Type 1``, and a type inhabiting ``Type 0`` can be used where
+``Type 1`` is expected. A bare ``Type`` asks the elaborator to infer
+its level. A signature can also use an explicit ``Level`` parameter.
 
-Rather than universe polymorphism, Idris has a cumulative hierarchy of
-universes; ``Type : Type 1``, ``Type 1 : Type 2``, etc.
-Cumulativity means that if ``x : Type n`` and ``n <= m``, then
-``x : Type m``. Universe levels are always inferred by Idris, and
-cannot be specified explicitly. The REPL command ``:type Type 1`` will
-result in an error, as will attempting to specify the universe level
-of any type.
+See :ref:`universe-levels` for explicit levels and inferred bounds.
 
 What does the name “Idris” mean?
 ================================

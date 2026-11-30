@@ -30,3 +30,15 @@ halfQualified u v w a =
 
 cycle : (u : Level) -> (a : Type (lsuc u)) -> Type u
 cycle u a = let result = adapt u u a in result
+
+clauseBad : Type 0
+clauseBad = chainClauses False lzero (lsuc lzero) lzero (Type 0)
+
+directBad : Type 0
+directBad = directCase True (lsuc lzero) lzero (Type 0)
+
+bothBad : Type 0
+bothBad = forwardBoth lzero (lsuc lzero) lzero (Type 0)
+
+maxBad : Type 0
+maxBad = forwardMax lzero (lsuc lzero) lzero (Type 0)

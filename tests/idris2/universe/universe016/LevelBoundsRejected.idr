@@ -13,8 +13,8 @@ namespace Shadow
     Bogus : LevelLTE lower upper
 
   forged : (u, v : Level) -> (a : Type (lsuc u)) ->
-           (0 bound : Shadow.LevelLTE (lsuc u) v) -> Type v
-  forged u v a bound = a
+           {0 bound : Shadow.LevelLTE (lsuc u) v} -> Type v
+  forged u v a {bound} = a
 
 levelEquality : (u, v : Level) ->
                 (0 bound : LevelLTE (lsuc u) v) -> Type (lsuc u) = Type v

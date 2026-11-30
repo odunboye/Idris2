@@ -100,16 +100,46 @@ hasLevelBound env lower upper =
          else let (outgoing, remaining) = partition (knownBelow from . fst) bounds
               in reaches target (map snd outgoing ++ pending) remaining
 
-    -- Decompose the requested inequality without generating additional
-    -- level expressions. Each step removes a constructor from the goal.
+    sublevels : UnivLevel -> List UnivLevel
+    sublevels u@(USucc v) = u :: sublevels v
+    sublevels u@(UMax l r) = u :: sublevels l ++ sublevels r
+    sublevels u = [u]
+
+    -- Close the finite set of expressions mentioned by the goal or evidence.
+    -- This also handles monotonicity in the middle of a chain of assumptions.
     entails : List (UnivLevel, UnivLevel) -> UnivLevel -> UnivLevel -> Bool
     entails bounds x y =
-      reaches y [x] bounds ||
-        case (x, y) of
-          (USucc l, USucc r) => entails bounds l r
-          (UMax l r, _) => entails bounds l y && entails bounds r y
-          (_, UMax l r) => entails bounds x l || entails bounds x r
-          _ => False
+      if reaches y [x] bounds
+         then True
+         else if null bounds
+                 then False
+                 else let levels = nub (sublevels x ++ sublevels y ++
+                                       concatMap (\(l, r) => sublevels l ++ sublevels r) bounds)
+                          pairs = [(l, r) | l <- levels, r <- levels]
+                          (structural, pending) =
+                            partition (\pair => (pair `elem` bounds) || uncurry knownBelow pair) pairs
+                       in close levels structural pending
+      where
+        extend : List UnivLevel -> List (UnivLevel, UnivLevel) -> (UnivLevel, UnivLevel) -> Bool
+        extend levels known (l, r) =
+          any (\mid => ((l, mid) `elem` known) && ((mid, r) `elem` known)) levels ||
+            case (l, r) of
+              (USucc a, USucc b) => (a, b) `elem` known
+              (UMax a b, _) => ((a, r) `elem` known) && ((b, r) `elem` known)
+              (_, UMax a b) => ((l, a) `elem` known) || ((l, b) `elem` known)
+              _ => False
+
+        close : List UnivLevel -> List (UnivLevel, UnivLevel) ->
+                List (UnivLevel, UnivLevel) -> Bool
+        close levels known pending =
+          case partition (extend levels known) pending of
+               ([], _) => False
+               (added, remaining) => ((x, y) `elem` added) || close levels (added ++ known) remaining
+
+alignLevelTerm : Bool -> Name -> Name -> Term vars -> Term vars
+alignLevelTerm False _ _ tm = tm
+alignLevelTerm True original shared tm =
+  substUnivVarsInTerm (singleton original (UVar shared)) tm
 
 public export
 data UnifyMode = InLHS
@@ -1180,7 +1210,7 @@ mutual
                     FC -> Name -> Binder (Closure vars) ->
                     (Defs -> Closure vars -> Core (NF vars)) ->
                     Core UnifyResult
-  unifyBothBinders mode loc env xfc x (Pi fcx cx ix tx) scx yfc y (Pi fcy cy iy ty) scy
+  unifyBothBinders {vars} mode loc env xfc x (Pi fcx cx ix tx) scx yfc y (Pi fcy cy iy ty) scy
       = do defs <- get Ctxt
            let err = convertError loc env
                        (NBind xfc x (Pi fcx cx ix tx) scx)
@@ -1196,7 +1226,9 @@ mutual
                                    pure ("Unifying arg types " ++ show tx' ++ " and " ++ show ty'))
                      ct <- unify (lower mode) loc env tx ty
                      xn <- genVarName "x"
-                     let env' : Env Term (x :: _)
+                     levelParam <- if x == y then pure False else levelTypeNF !(evalClosure defs tx)
+                     let shared = if levelParam then xn else x
+                     let env' : Env Term (shared :: _)
                               = Pi fcy cy Explicit tx' :: env
                      case constraints ct of
                          [] => -- No constraints, check the scope
@@ -1205,8 +1237,8 @@ mutual
                                tmx <- quote empty env tscx
                                tmy <- quote empty env tscy
                                cs <- unify (lower mode) loc env'
-                                       (refsToLocals (Add x xn None) tmx)
-                                       (refsToLocals (Add x xn None) tmy)
+                                       (refsToLocals (Add shared xn None) (alignLevelTerm levelParam x shared tmx))
+                                       (refsToLocals (Add shared xn None) (alignLevelTerm levelParam y shared tmy))
                                pure (union ci cs)
                          cs => -- Constraints, make new guarded constant
                             do txtm <- quote empty env tx
@@ -1220,10 +1252,10 @@ mutual
                                tmx <- quote empty env tscx
                                tmy <- quote empty env tscy
                                cs' <- unify (lower mode) loc env'
-                                        (refsToLocals (Add x xn None) tmx)
-                                        (refsToLocals (Add x xn None) tmy)
+                                        (refsToLocals (Add shared xn None) (alignLevelTerm levelParam x shared tmx))
+                                        (refsToLocals (Add shared xn None) (alignLevelTerm levelParam y shared tmy))
                                pure (union ci (union ct cs'))
-  unifyBothBinders mode loc env xfc x (Lam fcx cx ix tx) scx yfc y (Lam fcy cy iy ty) scy
+  unifyBothBinders {vars} mode loc env xfc x (Lam fcx cx ix tx) scx yfc y (Lam fcy cy iy ty) scy
       = do defs <- get Ctxt
            let err = convertError loc env
                        (NBind xfc x (Lam fcx cx ix tx) scx)
@@ -1236,15 +1268,17 @@ mutual
                      ct <- unify (lower mode) loc env tx ty
                      xn <- genVarName "x"
                      txtm <- quote empty env tx
-                     let env' : Env Term (x :: _)
+                     levelParam <- if x == y then pure False else levelTypeNF !(evalClosure defs tx)
+                     let shared = if levelParam then xn else x
+                     let env' : Env Term (shared :: _)
                               = Lam fcx cx Explicit txtm :: env
 
                      tscx <- scx defs (toClosure defaultOpts env (Ref loc Bound xn))
                      tscy <- scy defs (toClosure defaultOpts env (Ref loc Bound xn))
                      tmx <- quote empty env tscx
                      tmy <- quote empty env tscy
-                     cs' <- unify (lower mode) loc env' (refsToLocals (Add x xn None) tmx)
-                                                              (refsToLocals (Add x xn None) tmy)
+                     cs' <- unify (lower mode) loc env' (refsToLocals (Add shared xn None) (alignLevelTerm levelParam x shared tmx))
+                                                              (refsToLocals (Add shared xn None) (alignLevelTerm levelParam y shared tmy))
                      pure (union ci (union ct cs'))
 
   unifyBothBinders mode loc env xfc x bx scx yfc y by scy
@@ -1371,7 +1405,9 @@ mutual
                    Just False => do
                      justified <- if atTop mode then hasLevelBound env x y else pure False
                      unless justified $
-                       convertError loc env (NType EmptyFC l) (NType EmptyFC r)
+                       if atTop mode && any (\n => n `elem` vars) (requirementNames (x, y))
+                          then throw (UniverseInconsistency loc x y "")
+                          else convertError loc env (NType EmptyFC l) (NType EmptyFC r)
                    Nothing => addUnivConstraint x y
              checkLevel l r
              unless (atTop mode) (checkLevel r l)

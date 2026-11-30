@@ -5,102 +5,102 @@ Warning: CombinedBoundsRejected.cycle was declared but never defined.
 
 CombinedBoundsRejected:16:1--18:49
  16 | cycle : (u, v, w : Level) -> (a : Type (lsuc u)) ->
- 17 |         (0 first : LevelLTE (lsuc u) v) ->
- 18 |         (0 back : LevelLTE v (lsuc u)) -> Type w
+ 17 |         {0 first : LevelLTE (lsuc u) v} ->
+ 18 |         {0 back : LevelLTE v (lsuc u)} -> Type w
 
 Warning: CombinedBoundsRejected.equalLevels was declared but never defined.
 
 CombinedBoundsRejected:21:1--23:66
  21 | equalLevels : (u, v, w : Level) ->
- 22 |               (0 first : LevelLTE (lsuc u) v) ->
- 23 |               (0 second : LevelLTE v w) -> Type (lsuc u) = Type w
+ 22 |               {0 first : LevelLTE (lsuc u) v} ->
+ 23 |               {0 second : LevelLTE v w} -> Type (lsuc u) = Type w
 
 Warning: CombinedBoundsRejected.missingFirst was declared but never defined.
 
 CombinedBoundsRejected:3:1--4:51
  3 | missingFirst : (u, v, w : Level) -> (a : Type (lsuc u)) ->
- 4 |                (0 second : LevelLTE v w) -> Type w
+ 4 |                {0 second : LevelLTE v w} -> Type w
 
 Warning: CombinedBoundsRejected.missingJoinEdge was declared but never defined.
 
 CombinedBoundsRejected:26:1--27:52
  26 | missingJoinEdge : (u, v, w : Level) -> (a : Type (lmax u v)) ->
- 27 |                   (0 left : LevelLTE u w) -> Type w
+ 27 |                   {0 left : LevelLTE u w} -> Type w
 
 Warning: CombinedBoundsRejected.missingSecond was declared but never defined.
 
 CombinedBoundsRejected:7:1--8:58
  7 | missingSecond : (u, v, w : Level) -> (a : Type (lsuc u)) ->
- 8 |                 (0 first : LevelLTE (lsuc u) v) -> Type w
+ 8 |                 {0 first : LevelLTE (lsuc u) v} -> Type w
 
 Warning: CombinedBoundsRejected.oneSidedSuccessor was declared but never defined.
 
 CombinedBoundsRejected:30:1--31:55
  30 | oneSidedSuccessor : (u, v : Level) -> (a : Type (lsuc u)) ->
- 31 |                     (0 bound : LevelLTE u v) -> Type v
+ 31 |                     {0 bound : LevelLTE u v} -> Type v
 
 Warning: CombinedBoundsRejected.reverseEdge was declared but never defined.
 
 CombinedBoundsRejected:11:1--13:53
  11 | reverseEdge : (u, v, w : Level) -> (a : Type (lsuc u)) ->
- 12 |               (0 first : LevelLTE (lsuc u) v) ->
- 13 |               (0 backwards : LevelLTE w v) -> Type w
+ 12 |               {0 first : LevelLTE (lsuc u) v} ->
+ 13 |               {0 backwards : LevelLTE w v} -> Type w
 
 Error: While processing right hand side of missingFirst. When unifying:
     Type 1
 and:
     Type
-Mismatch between: Type 1 and Type.
+Universe level error: (u+1) is not <= w
 
-CombinedBoundsRejected:5:31--5:32
+CombinedBoundsRejected:5:33--5:34
  1 | module CombinedBoundsRejected
  2 |
  3 | missingFirst : (u, v, w : Level) -> (a : Type (lsuc u)) ->
- 4 |                (0 second : LevelLTE v w) -> Type w
- 5 | missingFirst u v w a second = a
-                                   ^
+ 4 |                {0 second : LevelLTE v w} -> Type w
+ 5 | missingFirst u v w a {second} = a
+                                     ^
 
 Error: While processing right hand side of missingSecond. When unifying:
     Type 1
 and:
     Type
-Mismatch between: Type 1 and Type.
+Universe level error: (u+1) is not <= w
 
-CombinedBoundsRejected:9:31--9:32
- 5 | missingFirst u v w a second = a
+CombinedBoundsRejected:9:33--9:34
+ 5 | missingFirst u v w a {second} = a
  6 |
  7 | missingSecond : (u, v, w : Level) -> (a : Type (lsuc u)) ->
- 8 |                 (0 first : LevelLTE (lsuc u) v) -> Type w
- 9 | missingSecond u v w a first = a
-                                   ^
+ 8 |                 {0 first : LevelLTE (lsuc u) v} -> Type w
+ 9 | missingSecond u v w a {first} = a
+                                     ^
 
 Error: While processing right hand side of reverseEdge. When unifying:
     Type 1
 and:
     Type
-Mismatch between: Type 1 and Type.
+Universe level error: (u+1) is not <= w
 
-CombinedBoundsRejected:14:39--14:40
+CombinedBoundsRejected:14:43--14:44
  10 |
  11 | reverseEdge : (u, v, w : Level) -> (a : Type (lsuc u)) ->
- 12 |               (0 first : LevelLTE (lsuc u) v) ->
- 13 |               (0 backwards : LevelLTE w v) -> Type w
- 14 | reverseEdge u v w a first backwards = a
-                                            ^
+ 12 |               {0 first : LevelLTE (lsuc u) v} ->
+ 13 |               {0 backwards : LevelLTE w v} -> Type w
+ 14 | reverseEdge u v w a {first} {backwards} = a
+                                                ^
 
 Error: While processing right hand side of cycle. When unifying:
     Type 1
 and:
     Type
-Mismatch between: Type 1 and Type.
+Universe level error: (u+1) is not <= w
 
-CombinedBoundsRejected:19:28--19:29
+CombinedBoundsRejected:19:32--19:33
  15 |
  16 | cycle : (u, v, w : Level) -> (a : Type (lsuc u)) ->
- 17 |         (0 first : LevelLTE (lsuc u) v) ->
- 18 |         (0 back : LevelLTE v (lsuc u)) -> Type w
- 19 | cycle u v w a first back = a
-                                 ^
+ 17 |         {0 first : LevelLTE (lsuc u) v} ->
+ 18 |         {0 back : LevelLTE v (lsuc u)} -> Type w
+ 19 | cycle u v w a {first} {back} = a
+                                     ^
 
 Error: While processing right hand side of equalLevels. When unifying:
     Type = Type
@@ -108,39 +108,39 @@ and:
     Type 1 = Type
 Mismatch between: Type and Type 1.
 
-CombinedBoundsRejected:24:34--24:38
+CombinedBoundsRejected:24:38--24:42
  20 |
  21 | equalLevels : (u, v, w : Level) ->
- 22 |               (0 first : LevelLTE (lsuc u) v) ->
- 23 |               (0 second : LevelLTE v w) -> Type (lsuc u) = Type w
- 24 | equalLevels u v w first second = Refl
-                                       ^^^^
+ 22 |               {0 first : LevelLTE (lsuc u) v} ->
+ 23 |               {0 second : LevelLTE v w} -> Type (lsuc u) = Type w
+ 24 | equalLevels u v w {first} {second} = Refl
+                                           ^^^^
 
 Error: While processing right hand side of missingJoinEdge. When unifying:
     Type 0
 and:
     Type
-Mismatch between: Type 0 and Type.
+Universe level error: max(u, v) is not <= w
 
-CombinedBoundsRejected:28:32--28:33
- 24 | equalLevels u v w first second = Refl
+CombinedBoundsRejected:28:34--28:35
+ 24 | equalLevels u v w {first} {second} = Refl
  25 |
  26 | missingJoinEdge : (u, v, w : Level) -> (a : Type (lmax u v)) ->
- 27 |                   (0 left : LevelLTE u w) -> Type w
- 28 | missingJoinEdge u v w a left = a
-                                     ^
+ 27 |                   {0 left : LevelLTE u w} -> Type w
+ 28 | missingJoinEdge u v w a {left} = a
+                                       ^
 
 Error: While processing right hand side of oneSidedSuccessor. When unifying:
     Type 1
 and:
     Type
-Mismatch between: Type 1 and Type.
+Universe level error: (u+1) is not <= v
 
-CombinedBoundsRejected:32:33--32:34
- 28 | missingJoinEdge u v w a left = a
+CombinedBoundsRejected:32:35--32:36
+ 28 | missingJoinEdge u v w a {left} = a
  29 |
  30 | oneSidedSuccessor : (u, v : Level) -> (a : Type (lsuc u)) ->
- 31 |                     (0 bound : LevelLTE u v) -> Type v
- 32 | oneSidedSuccessor u v a bound = a
-                                      ^
+ 31 |                     {0 bound : LevelLTE u v} -> Type v
+ 32 | oneSidedSuccessor u v a {bound} = a
+                                        ^
 
