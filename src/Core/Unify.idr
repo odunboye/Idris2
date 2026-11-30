@@ -10,6 +10,7 @@ import public Core.UnifyState
 import public Core.UnivSolver
 import Core.Value
 
+import Data.List
 import Data.Maybe
 import Data.SortedMap
 
@@ -59,27 +60,42 @@ hasLevelBound : {vars : _} -> {auto c : Ref Ctxt Defs} ->
 hasLevelBound env lower upper =
     if not (isConcrete lower && isConcrete upper) &&
        all unique (requirementNames (lower, upper))
-       then search env
+       then do defs <- get Ctxt
+               bounds <- assumptions defs env
+               pure (reaches [lower] bounds)
        else pure False
   where
     unique : Name -> Bool
     unique n = length (filter (== n) vars) == 1
 
-    search : {scope : _} -> Env Term scope -> Core Bool
-    search [] = pure False
-    search (binder :: rest) =
-      do defs <- get Ctxt
-         case !(nf defs rest (binderType binder)) of
-           NTCon _ name _ [(_, l), (_, r)] =>
-             if builtinLevelName !(toFullNames name) "LevelLTE"
-                then do left <- readLevelArgument builtinLevelName defs !(evalClosure defs l)
-                        right <- readLevelArgument builtinLevelName defs !(evalClosure defs r)
-                        if map normaliseLevel left == Just lower &&
-                           map normaliseLevel right == Just upper
-                           then pure True
-                           else search rest
-                else search rest
-           _ => search rest
+    assumptions : {scope : _} -> Defs -> Env Term scope ->
+                  Core (List (UnivLevel, UnivLevel))
+    assumptions _ [] = pure []
+    assumptions defs (binder :: rest) = do
+      bound <- case !(nf defs rest (binderType binder)) of
+        NTCon _ name _ [(_, l), (_, r)] =>
+          if builtinLevelName !(toFullNames name) "LevelLTE"
+             then do left <- readLevelArgument builtinLevelName defs !(evalClosure defs l)
+                     right <- readLevelArgument builtinLevelName defs !(evalClosure defs r)
+                     pure $ do
+                       x <- map normaliseLevel left
+                       y <- map normaliseLevel right
+                       guard (all unique (requirementNames (x, y)))
+                       pure (x, y)
+             else pure Nothing
+        _ => pure Nothing
+      bounds <- assumptions defs rest
+      pure (maybe bounds (:: bounds) bound)
+
+    -- Follow assumptions only in their stated direction. Remove the edges
+    -- once visited so repeated assumptions and cycles cannot keep us searching.
+    reaches : List UnivLevel -> List (UnivLevel, UnivLevel) -> Bool
+    reaches [] _ = False
+    reaches (from :: pending) bounds =
+      if from == upper
+         then True
+         else let (outgoing, remaining) = partition ((== from) . fst) bounds
+              in reaches (map snd outgoing ++ pending) remaining
 
 public export
 data UnifyMode = InLHS

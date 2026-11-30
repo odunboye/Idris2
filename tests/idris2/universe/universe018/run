@@ -1,0 +1,5 @@
+. ../../../testutils.sh
+
+idris2 --check CombinedBounds.idr
+idris2 --check CombinedBoundsImport.idr
+idris2 --check CombinedBoundsRejected.idr
