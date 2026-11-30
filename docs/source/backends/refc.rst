@@ -27,12 +27,34 @@ Alternatively, you can set it via the ``IDRIS2_CG`` environment variable:
 The C compiler it invokes is determined by either the ``IDRIS2_CC`` or ``CC``
 environment variables. If neither is set, it uses ``cc``.
 
-This code generator does not yet support `:exec`, just `:c`.
+RefC supports both REPL compilation (`:c`) and execution (`:exec`).
 
 Also note that, if you link with any dynamic libraries for interfacing with
 C, you will need to arrange for them to be accessible via ``LD_LIBRARY_PATH``
 when running the executable. The default Idris 2 support libraries are
 statically linked.
+
+C callbacks
+===========
+
+A ``C:`` binding can accept an Idris function as a libffi callback. Each
+callback is valid for the duration of the foreign call. C can invoke it
+more than once and can invoke several callbacks during one call. Each
+invocation must run on the thread that entered the foreign function. A
+call from another thread terminates with a diagnostic. C code must
+return normally and finish using the callback before returning.
+
+Callback arguments can be scalars, C strings, or opaque pointers.
+Incoming C strings are copied. For a callback returning an Idris
+``String``, RefC supplies a separate malloc-allocated C string. The C
+caller owns that copy and releases it with ``free``. A returned
+``AnyPtr`` carries the same raw address with its existing lifetime.
+C must keep the pointee valid for the intended use.
+
+Managed pointer results, aggregate callback arguments and results, and
+nested callbacks are outside this callback ABI. A backend-specific
+``RefC:`` binding that takes a runtime closure follows the separate
+runtime ownership contract.
 
 Extending RefC
 ==============

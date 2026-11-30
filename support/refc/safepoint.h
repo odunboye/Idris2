@@ -27,12 +27,11 @@
  *     guarantee this even on abnormal exit.
  *   - Call idris2_safepoint_poll() at "safe points" — places where
  *     no live raw Value * is held in C-temporaries.  In RefC the
- *     codegen places polls at function entry (Phase 4 will tune
- *     these).  Currently no polls fire from generated code.
+ *     code generator emits these at function and foreign wrapper entry.
  *   - Long-running blocking primitives (threadWait, semaphoreWait,
- *     file I/O) should bracket the blocking syscall with
+ *     and other runtime operations) should bracket the blocking syscall with
  *     idris2_safepoint_park_for_blocking() / _unpark_after_blocking()
- *     so the collector sees them as parked.  TODO Phase 3.
+ *     so the collector sees them as parked.
  *
  * Collector obligations:
  *   - idris2_request_safepoint() before reading/writing any
@@ -68,12 +67,11 @@ void idris2_safepoint_park(void); /* slow path, defined in safepoint.c */
  * these the collector would block waiting for a thread that is itself
  * blocked, deadlocking the program.
  *
- * Phase 2 ships these as no-ops for IDRIS2_NO_THREADS only; live
- * implementations land in Phase 3 alongside collector wiring. */
+ * These are no-ops in builds with IDRIS2_NO_THREADS. */
 void idris2_safepoint_park_for_blocking(void);
 void idris2_safepoint_unpark_after_blocking(void);
 
-/* Collector-side API.  Called from idris2_collectCycles in Phase 3. */
+/* Collector-side API used by idris2_collectCycles. */
 void idris2_request_safepoint(void);
 void idris2_release_safepoint(void);
 

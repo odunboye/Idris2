@@ -229,6 +229,8 @@ compileCObjectFile {asLibrary} sourceFile objectFile =
      noThreads <- coreLift $ needsNoThreads directives
      noStdio   <- coreLift $ needsNoStdio   directives
      noClock   <- coreLift $ needsNoClock   directives
+     noFfi     <- coreLift $ needsNoFfi     directives
+     let noFfiFlag     = if noFfi     then ["-DIDRIS2_NO_FFI"]     else []
      let noGmpFlag     = if noGmp     then ["-DIDRIS2_NO_GMP"]     else []
      let noThreadsFlag = if noThreads then ["-DIDRIS2_NO_THREADS"] else []
      let noStdioFlag   = if noStdio   then ["-DIDRIS2_NO_STDIO"]   else []
@@ -236,7 +238,7 @@ compileCObjectFile {asLibrary} sourceFile objectFile =
 
      let runccobj = (escapeCmd $
          [cc, "-Werror", "-c"] ++ debugFlag ++ libraryFlag ++ crossFlags
-              ++ noGmpFlag ++ noThreadsFlag ++ noStdioFlag ++ noClockFlag
+              ++ noGmpFlag ++ noThreadsFlag ++ noStdioFlag ++ noClockFlag ++ noFfiFlag
               ++ [sourceFile,
                   "-o", objectFile,
                   "-I" ++ refcDir,

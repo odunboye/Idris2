@@ -42,16 +42,22 @@ jobs:
           set -o pipefail
           export IDRIS2_PREFIX="$PWD/bootstrap-build" IDRIS2_DATA="$PWD/support"
           python3 tests/refc/validate.py --all --sanitizer '${{ matrix.sanitizer }}' --instrument-dependencies 2>&1 | tee refc-validation.log
-      - name: Extended concurrent collector stress
-        if: always() && matrix.sanitizer == 'thread' && steps.bootstrap.outcome == 'success'
-        shell: bash
-        run: |
-          set -o pipefail
-          export IDRIS2_PREFIX="$PWD/bootstrap-build" IDRIS2_DATA="$PWD/support"
-          python3 tests/refc/validate.py --sanitizer thread --instrument-dependencies --repeat 20 ioref-race cycle-finalizer concurrency threads cycle_stress 2>&1 | tee -a refc-validation.log
       - name: Preserve validation log
         if: always()
         uses: actions/upload-artifact@v4
         with:
           name: refc-${{ matrix.sanitizer }}
           path: refc-validation.log
+      - name: Extended concurrent collector stress
+        if: always() && matrix.sanitizer == 'thread' && steps.bootstrap.outcome == 'success'
+        shell: bash
+        run: |
+          set -o pipefail
+          export IDRIS2_PREFIX="$PWD/bootstrap-build" IDRIS2_DATA="$PWD/support"
+          python3 tests/refc/validate.py --sanitizer thread --instrument-dependencies --repeat 20 ioref-race cycle-finalizer cycle-liveness concurrency threads cycle_stress ffi-callback-concurrent 2>&1 | tee refc-stress.log
+      - name: Preserve thread stress log
+        if: always() && matrix.sanitizer == 'thread'
+        uses: actions/upload-artifact@v4
+        with:
+          name: refc-thread-stress
+          path: refc-stress.log

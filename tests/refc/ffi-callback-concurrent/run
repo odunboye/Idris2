@@ -1,0 +1,28 @@
+. ../../testutils.sh
+set -e
+
+${CC:-cc} -c callback.c -o callback.o
+ar rcs libcallback_concurrent.a callback.o
+
+export CPPFLAGS="-I. ${CPPFLAGS}"
+export LDFLAGS="-L. ${LDFLAGS}"
+export LDLIBS="-lcallback_concurrent"
+
+idris2_no_clean --cg refc -o concurrent Concurrent.idr
+./build/exec/concurrent
+
+idris2_no_clean --cg refc -o foreign-thread ForeignThread.idr
+idris2_no_clean --cg refc --directive no-ffi -o no-callbacks ForeignThread.idr
+ulimit -c 0
+python3 - <<'PYTHON'
+import subprocess
+
+run = subprocess.run(["./build/exec/foreign-thread"], capture_output=True, text=True)
+if run.returncode == 0 or "RefC callbacks must run on the thread" not in run.stderr:
+    raise SystemExit(run.stdout + run.stderr or "foreign-thread callback was not rejected")
+print("foreign-thread callback rejected")
+run = subprocess.run(["./build/exec/no-callbacks"], capture_output=True, text=True)
+if run.returncode == 0 or "no implementation" not in run.stderr:
+    raise SystemExit(run.stdout + run.stderr or "callback executed with libffi disabled")
+print("callback rejected with libffi disabled")
+PYTHON

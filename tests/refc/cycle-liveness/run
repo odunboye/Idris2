@@ -1,0 +1,5 @@
+. ../../testutils.sh
+set -e
+
+idris2_no_clean --cg refc -o cycle_liveness CycleLiveness.idr
+./build/exec/cycle_liveness

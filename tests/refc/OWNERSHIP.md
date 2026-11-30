@@ -87,8 +87,17 @@ flag layout changed; stale installed headers/objects can corrupt values. The
 validation gate intentionally uses source headers and fresh archives, not the
 normal installation. These changes do not certify mixed-version artifacts.
 
-Open audits include callback entry from foreign OS threads, concurrent libffi
-CIF initialization, pointer/string callback return lifetimes, exceptional thread
-exit, very deep graphs and more adversarial concurrent resurrection/finalizers.
-Passing the bounded regression suite is not proof of all ownership or liveness
-properties.
+For a `C:` callback the outer foreign wrapper keeps the Idris closure
+alive until the C call returns. The trampoline borrows that closure and
+takes a separate reference for each invocation. The wrapper frees the
+trampoline before dropping its own reference. The descriptor is prepared
+once per signature. Callbacks stay on the calling thread and do not
+escape the foreign call. A string result transfers a malloc-owned copy
+to C. `AnyPtr` returns preserve the pointee's existing ownership. See the
+[backend reference](../../docs/source/backends/refc.rst#c-callbacks).
+
+Exceptional foreign exit, retained callbacks, and foreign-thread
+callbacks are outside this contract. Recursively traversed graphs can
+still consume C stack proportional to their depth. The bounded stress
+suite exercises finalization and resurrection, including deep graphs
+with a parked worker.

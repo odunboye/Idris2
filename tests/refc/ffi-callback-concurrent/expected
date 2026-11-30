@@ -1,0 +1,4 @@
+concurrent callbacks: OK
+callback values and ownership: OK
+foreign-thread callback rejected
+callback rejected with libffi disabled

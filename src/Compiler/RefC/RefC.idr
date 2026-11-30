@@ -926,6 +926,7 @@ emitStructCode modular = do
 ||| hasWorld is True when the inner return is CFIORes, meaning the closure
 ||| expects an extra World argument that C callers don't pass.
 flattenCFFun : CFType -> (List CFType, CFType, Bool)
+flattenCFFun (CFFun CFWorld (CFIORes t)) = ([], t, True)
 flattenCFFun (CFFun a b) =
     let (args, ret, hw) = flattenCFFun b
     in (a :: args, ret, hw)
@@ -957,23 +958,42 @@ cbSuffix (CFUser n _)   = "ptr"
 cbSuffix _              = "ptr"
 
 ||| Unique key for a callback signature: argSuffix1_..._argSuffixN_retSuffix.
-cbKey : List CFType -> CFType -> String
-cbKey args ret = fastConcat (intersperse "_" (map cbSuffix args)) ++ "_" ++ cbSuffix ret
+cbKey : List CFType -> CFType -> Bool -> String
+cbKey args ret hasWorld =
+    fastConcat (intersperse "_" (map cbSuffix args)) ++ "_" ++ cbSuffix ret ++
+    (if hasWorld then "_io" else "")
 
-||| Collect all CFFun signatures reachable from a CFType.
-||| Returns a map from key to (args, ret, hasWorld).
+||| Collect the signature of a direct callback argument.
 collectCFFuns : CFType -> SortedMap String (List CFType, CFType, Bool)
-collectCFFuns ft@(CFFun a b) =
+collectCFFuns ft@(CFFun _ _) =
     let (args, ret, hw) = flattenCFFun ft
-        key = cbKey args ret
-        inner = mergeWith (\x, _ => x) (collectCFFuns a) (collectCFFuns b)
-    in mergeWith (\x, _ => x) (singleton key (args, ret, hw)) inner
-collectCFFuns (CFIORes t)       = collectCFFuns t
-collectCFFuns (CFStruct _ flds) =
-    foldl (\m, (_, ft) => mergeWith (\x, _ => x) m (collectCFFuns ft)) empty flds
+     in singleton (cbKey args ret hw) (args, ret, hw)
 collectCFFuns _ = empty
 
 -- -------------------------------------------------------------------------
+
+-- The checked C callback ABI passes scalar values, copied strings and
+-- borrowed opaque pointers. Managed pointers and aggregates need another ABI.
+callbackValue : CFType -> Bool
+callbackValue CFInt = True
+callbackValue CFInt8 = True
+callbackValue CFInt16 = True
+callbackValue CFInt32 = True
+callbackValue CFInt64 = True
+callbackValue CFUnsigned8 = True
+callbackValue CFUnsigned16 = True
+callbackValue CFUnsigned32 = True
+callbackValue CFUnsigned64 = True
+callbackValue CFDouble = True
+callbackValue CFChar = True
+callbackValue CFString = True
+callbackValue CFPtr = True
+callbackValue _ = False
+
+callbackVoid : CFType -> Bool
+callbackVoid CFUnit = True
+callbackVoid CFWorld = True
+callbackVoid _ = False
 
 cTypeOfCFType : CFType -> String
 cTypeOfCFType CFUnit          = "void"
@@ -1051,9 +1071,7 @@ extractValue CLangC    CFBuffer varName = "((Value_Buffer*)" ++ varName ++ ")->b
 extractValue CLangRefC CFBuffer varName = "((Value_Buffer*)" ++ varName ++ ")->buffer"
 extractValue _ CFWorld          _       = "(Value *)NULL"
 extractValue CLangRefC (CFFun _ _) varName = "(Value_Closure *)(" ++ varName ++ ")"
-extractValue _ (CFFun x y)      varName =
-    let (args, ret, hw) = flattenCFFun (CFFun x y)
-    in "idris2_make_cb_" ++ cbKey args ret ++ "(" ++ varName ++ ")"
+extractValue _ (CFFun _ _)     _       = "NULL"
 extractValue c (CFIORes x)      varName = extractValue c x varName
 extractValue _ (CFStruct x xs)  varName = "((Value_Pointer*)" ++ varName ++ ")->p"
 -- not really total but this way this internal error does not contaminate everything else
@@ -1105,18 +1123,11 @@ emitOneCallback key args ret hasWorld = do
     let handlerFn = "idris2_cb_handler_" ++ key
     let argtypesV = "idris2_cb_argtypes_" ++ key
     let cifV      = "idris2_cb_cif_"      ++ key
+    let prepareFn = "idris2_prepare_cb_" ++ key
     let cifReadyV = "idris2_cb_cif_ready_" ++ key
     let makerFn   = "idris2_make_cb_"     ++ key
     let isVoidRet = case ret of { CFUnit => True; CFWorld => True; _ => False }
     let retCType  = if isVoidRet then "void" else cTypeOfCFType ret
-    -- Scalar return slots copy their values; drop the temporary Idris box.
-    -- Backing strings/GC pointers require a separate lifetime contract.
-    let releaseResult = case ret of
-          CFString => False
-          CFGCPtr => False
-          CFStruct _ _ => False
-          CFUser _ _ => False
-          _ => True
     let indexedArgs = zipWith MkPair [0 .. length args `minus` 1] args
     let n = length args
     let fpArgsStr = if null args then "void" else showSep ", " (map cTypeOfCFType args)
@@ -1128,20 +1139,19 @@ emitOneCallback key args ret hasWorld = do
     -- _user_data is the Idris closure pointer.
     emit EmptyFC $ "static void " ++ handlerFn
                ++ "(ffi_cif *_cif, void *_ret, void **_args, void *_user_data) {"
-    emit EmptyFC "  Value *_clo = (Value *)_user_data;"
+    emit EmptyFC "  idris2_callback_scope *_scope = _user_data;"
+    emit EmptyFC $ "  IDRIS2_REFC_VERIFY(_scope->owner == &idris2_callback_thread, "
+               ++ "\"RefC callbacks must run on the thread that passed them to C\");"
+    emit EmptyFC "  idris2_safepoint_poll();"
+    emit EmptyFC "  Value *_clo = _scope->closure;"
+    let emitResult : String -> Core () = \value => do
+          unless isVoidRet $
+            emit EmptyFC $ "  *((" ++ retCType ++ "*)_ret) = " ++ extractResult ret value ++ ";"
+          emit EmptyFC $ "  idris2_removeReference(" ++ value ++ ");"
     case indexedArgs of
-      [] =>
-        if hasWorld
-          then do
-            emit EmptyFC $ "  Value *_v0 = idris2_apply_closure(idris2_newReference(_clo), NULL);"
-            unless isVoidRet $
-              emit EmptyFC $ "  *((" ++ retCType ++ "*)_ret) = " ++ extractResult ret "_v0" ++ ";"
-            when releaseResult $ emit EmptyFC "  idris2_removeReference(_v0);"
-          else do
-            emit EmptyFC "  Value *_v0 = idris2_apply_closure(idris2_newReference(_clo), NULL);"
-            unless isVoidRet $
-              emit EmptyFC $ "  *((" ++ retCType ++ "*)_ret) = " ++ extractResult ret "_v0" ++ ";"
-            when releaseResult $ emit EmptyFC "  idris2_removeReference(_v0);"
+      [] => do
+        emit EmptyFC "  Value *_v0 = idris2_apply_closure(idris2_newReference(_clo), NULL);"
+        emitResult "_v0"
       ((i0, t0) :: rest) => do
         emit EmptyFC $ "  Value *_v0 = idris2_apply_closure(idris2_newReference(_clo), "
                      ++ packFromPtr t0 0 ++ ");"
@@ -1152,15 +1162,9 @@ emitOneCallback key args ret hasWorld = do
               ) () rest
         let lastV = "_v" ++ show (minus n 1)
         if hasWorld
-          then do
-            emit EmptyFC $ "  Value *_vw = idris2_apply_closure(" ++ lastV ++ ", NULL);"
-            unless isVoidRet $
-              emit EmptyFC $ "  *((" ++ retCType ++ "*)_ret) = " ++ extractResult ret "_vw" ++ ";"
-            when releaseResult $ emit EmptyFC "  idris2_removeReference(_vw);"
-          else do
-            unless isVoidRet $
-              emit EmptyFC $ "  *((" ++ retCType ++ "*)_ret) = " ++ extractResult ret lastV ++ ";"
-            when releaseResult $ emit EmptyFC $ "  idris2_removeReference(" ++ lastV ++ ");"
+          then do emit EmptyFC $ "  Value *_vw = idris2_apply_closure(" ++ lastV ++ ", NULL);"
+                  emitResult "_vw"
+          else emitResult lastV
     emit EmptyFC "}"
 
     -- (2) Static libffi CIF for this signature (initialised once, then reused).
@@ -1168,22 +1172,37 @@ emitOneCallback key args ret hasWorld = do
     emit EmptyFC $ "static ffi_type *" ++ argtypesV ++ "[] = {"
                 ++ showSep ", " ffiArgtypes ++ ", NULL};"
     emit EmptyFC $ "static ffi_cif " ++ cifV ++ ";"
-    emit EmptyFC $ "static int "     ++ cifReadyV ++ " = 0;"
+    emit EmptyFC $ "static void " ++ prepareFn ++ "(void) {"
+    emit EmptyFC $ "  IDRIS2_REFC_VERIFY(ffi_prep_cif(&" ++ cifV ++ ", FFI_DEFAULT_ABI, "
+                ++ show n ++ ", " ++ ffiType ret ++ ", " ++ argtypesV
+                ++ ") == FFI_OK, \"RefC could not prepare callback signature\");"
+    emit EmptyFC "}"
+    emit EmptyFC "#ifndef IDRIS2_NO_THREADS"
+    emit EmptyFC $ "static pthread_once_t " ++ cifReadyV ++ " = PTHREAD_ONCE_INIT;"
+    emit EmptyFC "#else"
+    emit EmptyFC $ "static int " ++ cifReadyV ++ " = 0;"
+    emit EmptyFC "#endif"
 
-    -- (3) Maker: allocate a libffi closure per-call so re-entrant callbacks
-    -- each get their own function pointer and capture their own closure.
-    emit EmptyFC $ "static " ++ retCType ++ " (*" ++ makerFn ++ "(Value *_clo))(" ++ fpArgsStr ++ ") {"
-    emit EmptyFC $ "  if (!" ++ cifReadyV ++ ") {"
-    emit EmptyFC $ "    ffi_prep_cif(&" ++ cifV ++ ", FFI_DEFAULT_ABI, " ++ show n ++ ","
-    emit EmptyFC $ "                 " ++ ffiType ret ++ ", " ++ argtypesV ++ ");"
-    emit EmptyFC $ "    " ++ cifReadyV ++ " = 1;"
-    emit EmptyFC   "  }"
-    emit EmptyFC   "  ffi_closure *_fc;"
-    emit EmptyFC   "  void *_fn_ptr;"
-    emit EmptyFC   "  _fc = ffi_closure_alloc(sizeof(ffi_closure), &_fn_ptr);"
-    emit EmptyFC $ "  ffi_prep_closure_loc(_fc, &" ++ cifV ++ ", " ++ handlerFn ++ ", _clo, _fn_ptr);"
+    -- One trampoline per callback argument. Its context and captured value
+    -- are borrowed from the enclosing C call and are released on return.
+    emit EmptyFC $ "static " ++ retCType ++ " (*" ++ makerFn
+                ++ "(idris2_callback_scope *_scope, Value *_clo))(" ++ fpArgsStr ++ ") {"
+    emit EmptyFC "#ifndef IDRIS2_NO_THREADS"
+    emit EmptyFC $ "  IDRIS2_REFC_VERIFY(pthread_once(&" ++ cifReadyV ++ ", " ++ prepareFn
+                ++ ") == 0, \"RefC could not initialize callback signature\");"
+    emit EmptyFC "#else"
+    emit EmptyFC $ "  if (!" ++ cifReadyV ++ ") { " ++ prepareFn ++ "(); " ++ cifReadyV ++ " = 1; }"
+    emit EmptyFC "#endif"
+    emit EmptyFC   "  void *_fn_ptr = NULL;"
+    emit EmptyFC   "  ffi_closure *_fc = ffi_closure_alloc(sizeof(ffi_closure), &_fn_ptr);"
+    emit EmptyFC   "  IDRIS2_REFC_VERIFY(_fc && _fn_ptr, \"RefC could not allocate callback trampoline\");"
+    emit EmptyFC   "  _scope->allocation = _fc;"
+    emit EmptyFC   "  _scope->closure = _clo;"
+    emit EmptyFC   "  _scope->owner = &idris2_callback_thread;"
+    emit EmptyFC $ "  IDRIS2_REFC_VERIFY(ffi_prep_closure_loc(_fc, &" ++ cifV ++ ", "
+                ++ handlerFn ++ ", _scope, _fn_ptr) == FFI_OK, \"RefC could not prepare callback trampoline\");"
     emit EmptyFC $ "  return (" ++ retCType ++ " (*)(" ++ fpArgsStr ++ "))_fn_ptr;"
-    emit EmptyFC   "}"
+    emit EmptyFC "}"
 
     emit EmptyFC "#else"
 
@@ -1211,9 +1230,9 @@ emitOneCallback key args ret hasWorld = do
     packFromPtr CFUnsigned64 i = "idris2_mkBits64(*(uint64_t *)_args[" ++ show i ++ "])"
     packFromPtr CFDouble     i = "idris2_mkDouble(*(double *)_args["   ++ show i ++ "])"
     packFromPtr CFChar       i = "idris2_mkChar(*(int *)_args["        ++ show i ++ "])"
-    packFromPtr CFString     i = "idris2_mkString(*(char **)_args["    ++ show i ++ "])"
-    packFromPtr CFPtr        i = "idris2_makePointer(*(void **)_args["  ++ show i ++ "])"
-    packFromPtr CFGCPtr      i = "idris2_makePointer(*(void **)_args["  ++ show i ++ "])"
+    packFromPtr CFString     i = "(Value *)idris2_mkString(*(char **)_args[" ++ show i ++ "])"
+    packFromPtr CFPtr        i = "(Value *)idris2_makePointer(*(void **)_args["  ++ show i ++ "])"
+    packFromPtr CFGCPtr      i = "(Value *)idris2_makePointer(*(void **)_args["  ++ show i ++ "])"
     packFromPtr _            i = "(Value *)*(void **)_args["            ++ show i ++ "]"
 
     extractResult : CFType -> String -> String
@@ -1228,6 +1247,7 @@ emitOneCallback key args ret hasWorld = do
     extractResult CFUnsigned64 v = "idris2_vp_to_Bits64(" ++ v ++ ")"
     extractResult CFDouble     v = "idris2_vp_to_Double(" ++ v ++ ")"
     extractResult CFChar       v = "idris2_vp_to_Char("   ++ v ++ ")"
+    extractResult CFString     v = "idris2_callback_copy_string(((Value_String *)" ++ v ++ ")->str)"
     extractResult CFPtr        v = "((Value_Pointer *)"   ++ v ++ ")->p"
     extractResult _            v = "(intptr_t)"           ++ v
 
@@ -1260,11 +1280,6 @@ emitCallbackCode
 emitCallbackCode = do
     entries <- SortedMap.toList <$> get CallbackDecls
     unless (null entries) $ do
-        -- ffi.h location varies by platform; emit a portable include block
-        -- into the function-definitions preamble rather than using HeaderFiles.
-        -- (HeaderFiles always wraps entries in <...> which may miss ffi/ffi.h)
-        update FunctionDefinitions $ \ds =>
-            "#if __has_include(<ffi.h>)\n#include <ffi.h>\n#define IDRIS2_HAS_FFI 1\n#elif __has_include(<ffi/ffi.h>)\n#include <ffi/ffi.h>\n#define IDRIS2_HAS_FFI 1\n#else\n#define IDRIS2_HAS_FFI 0\n#endif\n" :: ds
         emit EmptyFC "// --- callback trampolines (requires libffi when IDRIS2_HAS_FFI=1, stubs otherwise) ---"
         traverse_ (\(key, (args, ret, hw)) => do
             -- Forward-declare the maker so FFI wrappers (emitted before the trampolines)
@@ -1273,10 +1288,55 @@ emitCallbackCode = do
             let retCType  = if isVoidRet then "void" else cTypeOfCFType ret
             let fpArgsStr = if null args then "void" else showSep ", " (map cTypeOfCFType args)
             let makerFn   = "idris2_make_cb_" ++ key
-            let fwdDecl = "static " ++ retCType ++ " (*" ++ makerFn ++ "(Value *))(" ++ fpArgsStr ++ ");\n"
+            let fwdDecl = "static " ++ retCType ++ " (*" ++ makerFn ++ "(idris2_callback_scope *, Value *))(" ++ fpArgsStr ++ ");\n"
             update FunctionDefinitions (fwdDecl ::)
             emitOneCallback key args ret hw
           ) entries
+        -- Prepend after the forward declarations so the type is visible first.
+        update FunctionDefinitions $ \ds => """
+            #if defined(IDRIS2_NO_FFI)
+            #define IDRIS2_HAS_FFI 0
+            #elif __has_include(<ffi.h>)
+            #include <ffi.h>
+            #define IDRIS2_HAS_FFI 1
+            #elif __has_include(<ffi/ffi.h>)
+            #include <ffi/ffi.h>
+            #define IDRIS2_HAS_FFI 1
+            #else
+            #define IDRIS2_HAS_FFI 0
+            #endif
+
+            typedef struct {
+              void *allocation;
+              Value *closure;
+              const void *owner;
+            } idris2_callback_scope;
+
+            #if IDRIS2_HAS_FFI
+            #ifndef IDRIS2_NO_THREADS
+            #include <pthread.h>
+            #endif
+            static _Thread_local int idris2_callback_thread;
+            #endif
+
+            static inline void idris2_release_callback(idris2_callback_scope *scope) {
+            #if IDRIS2_HAS_FFI
+              ffi_closure_free(scope->allocation);
+            #else
+              (void)scope;
+            #endif
+            }
+
+            static inline char *idris2_callback_copy_string(const char *src) {
+              size_t bytes = strlen(src) + 1;
+              char *copy = malloc(bytes);
+              IDRIS2_REFC_VERIFY(copy, "RefC could not copy callback string result");
+              memcpy(copy, src, bytes);
+              return copy;
+            }
+
+            """ :: ds
+
 
 discardLastArgument : List ty -> List ty
 discardLastArgument [] = []
@@ -1374,7 +1434,11 @@ createCFunctions n (MkAForeign ccs fargs ret) = do
         _                => False
   unless isRefCBinding $ do
     let allCbs = foldl (\m, ft => mergeWith (\x, _ => x) m (collectCFFuns ft))
-                       empty (ret :: fargs)
+                       empty fargs
+    for_ (SortedMap.toList allCbs) $ \(_, (args, result, _)) =>
+      unless (all callbackValue args && (callbackVoid result || callbackValue result)) $
+        throw (GenericMsg EmptyFC ("RefC: unsupported C callback signature for " ++ show n ++
+                                   ": " ++ show args ++ " -> " ++ show result))
     update CallbackDecls (mergeWith (\x, _ => x) allCbs)
 
   case parseCC (additionalFFILangs ++ ["RefC", "C"]) ccs of
@@ -1402,7 +1466,33 @@ createCFunctions n (MkAForeign ccs fargs ret) = do
           increaseIndentation
           emit EmptyFC "idris2_safepoint_poll();"
           emit EmptyFC $ " // ffi call to " ++ cName fctName
-          let removeVarsArgList = removeVars ((\(_, varName, _) => varName) <$> typeVarNameArgList)
+          let scopedArgs : List (String, List CFType, CFType, Bool)
+              scopedArgs = if lang == "RefC" then [] else mapMaybe callbackArg typeVarNameArgList
+          for_ scopedArgs $ \(var, args, result, hw) => do
+            let resultType = if callbackVoid result then "void" else cTypeOfCFType result
+            let argTypes = if null args then "void" else showSep ", " (map cTypeOfCFType args)
+            emit EmptyFC $ "idris2_callback_scope scope_" ++ var ++ " = {0};"
+            emit EmptyFC $ resultType ++ " (*callback_" ++ var ++ ")(" ++ argTypes ++ ") = " ++
+                "idris2_make_cb_" ++ cbKey args result hw ++ "(&scope_" ++ var ++ ", " ++ var ++ ");"
+          let releaseCallbacks : Core ()
+              releaseCallbacks = traverse_
+                (\var => emit EmptyFC $ "idris2_release_callback(&scope_" ++ var ++ ");")
+                (map fst scopedArgs)
+          let foreignArg : (String, String, CFType) -> String
+              foreignArg (_, var, ty@(CFFun _ _)) =
+                if lang == "RefC" then extractValue cLang ty var else "callback_" ++ var
+              foreignArg (_, var, ty) = extractValue cLang ty var
+          let callArguments = case ret of
+                CFIORes _ => discardLastArgument typeVarNameArgList
+                _ => typeVarNameArgList
+          let call = cName fctName ++ "(" ++ showSep ", " (map foreignArg callArguments) ++ ")"
+          let removeVarsArgList = removeVars ((\(_, var, _) => var) <$> typeVarNameArgList)
+          let emitVoid : Core ()
+              emitVoid = do
+                emit EmptyFC $ call ++ ";"
+                releaseCallbacks
+                removeVarsArgList
+                emit EmptyFC "return NULL;"
           -- Only annotated malloc-owned strings transfer ownership. Ordinary
           -- C strings (including static data) must never be blindly freed.
           let emitReturn : CFType -> Core () = \ty => do
@@ -1414,25 +1504,16 @@ createCFunctions n (MkAForeign ccs fargs ret) = do
                 removeVarsArgList
                 emit EmptyFC "return result;"
           case ret of
-              CFIORes CFUnit => do
-                  emit EmptyFC $ cName fctName
-                              ++ "("
-                              ++ showSep ", " (map (\(_, vn, vt) => extractValue cLang vt vn) (discardLastArgument typeVarNameArgList))
-                              ++ ");"
-                  removeVarsArgList
-                  emit EmptyFC "return NULL;"
-              CFIORes ret => do
-                  emit EmptyFC $ cTypeOfCFType ret ++ " retVal = " ++ cName fctName
-                              ++ "("
-                              ++ showSep ", " (map (\(_, vn, vt) => extractValue cLang vt vn) (discardLastArgument typeVarNameArgList))
-                              ++ ");"
-                  emitReturn ret
-              _ => do
-                  emit EmptyFC $ cTypeOfCFType ret ++ " retVal = " ++ cName fctName
-                              ++ "("
-                              ++ showSep ", " (map (\(_, vn, vt) => extractValue cLang vt vn) typeVarNameArgList)
-                              ++ ");"
-                  emitReturn ret
+              CFIORes CFUnit => emitVoid
+              CFUnit => emitVoid
+              CFIORes result => do
+                  emit EmptyFC $ cTypeOfCFType result ++ " retVal = " ++ call ++ ";"
+                  releaseCallbacks
+                  emitReturn result
+              result => do
+                  emit EmptyFC $ cTypeOfCFType result ++ " retVal = " ++ call ++ ";"
+                  releaseCallbacks
+                  emitReturn result
 
           decreaseIndentation
           emit EmptyFC "}"
@@ -1460,6 +1541,13 @@ createCFunctions n (MkAForeign ccs fargs ret) = do
           emit EmptyFC "return NULL;"
           decreaseIndentation
           emit EmptyFC "}"
+
+  where
+    callbackArg : (String, String, CFType) -> Maybe (String, List CFType, CFType, Bool)
+    callbackArg (_, var, ty@(CFFun _ _)) =
+      let (args, result, hw) = flattenCFFun ty
+       in Just (var, args, result, hw)
+    callbackArg _ = Nothing
 
 createCFunctions n (MkAError exp) = throw $ InternalError "[refc] Error with expression: \{show exp}"
 -- not really total but this way this internal error does not contaminate everything else
