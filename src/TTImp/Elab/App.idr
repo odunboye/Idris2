@@ -293,6 +293,25 @@ instantiateLevel fc defs env binder level scope
                    Nothing => throw (GenericMsg fc "Cannot determine the universe level from this argument")
             else pure scope
 
+-- Pattern names are not yet bound in the environment while checking an
+-- application LHS. Substitute a renamed variable only when its name cannot
+-- be captured by an existing level or a remaining parameter.
+renameLevelPattern : {vars : _} -> {auto c : Ref Ctxt Defs} ->
+                     Defs -> Env Term vars -> Name -> Name -> NF vars -> Core (NF vars)
+renameLevelPattern defs env binder name scope =
+    if binder == name || isJust (defined name env)
+       then pure scope
+       else do empty <- clearDefs defs
+               tm <- quote empty env scope
+               let levels = collectUVarNamesInTerm tm
+               if (binder `elem` levels) && not ((name `elem` levels) || bindsName tm)
+                  then nf defs env (substUnivVarsInTerm (singleton binder (UVar name)) tm)
+                  else pure scope
+  where
+    bindsName : Term vs -> Bool
+    bindsName (Bind _ n _ body) = n == name || bindsName body
+    bindsName _ = False
+
 -- Convert a Nat (universe level) to a Level term: 0 -> LZero, n+1 -> LSuc (n)
 natToLevelTerm : {vars : _} -> {auto c : Ref Ctxt Defs} ->
                  FC -> Env Term vars -> Nat -> Core (Term vars)
@@ -746,9 +765,14 @@ mutual
              defs <- get Ctxt
              let fntm = App fc tm argv
              fnty <- sc defs (toClosure defaultOpts env argv)
-             fnty <- if isLvl && not (onLHS (elabMode elabinfo))
-                        then do level <- levelArgument defs !(nf defs env argv)
-                                instantiateLevel (getFC arg) defs env x level fnty
+             fnty <- if isLvl
+                        then if onLHS (elabMode elabinfo)
+                                then case arg of
+                                          IBindVar _ name =>
+                                            renameLevelPattern defs env x name fnty
+                                          _ => pure fnty
+                                else do level <- levelArgument defs !(nf defs env argv)
+                                        instantiateLevel (getFC arg) defs env x level fnty
                         else pure fnty
              checkAppWith rig elabinfo nest env fc
                           fntm fnty (n, 1 + argpos) expargs autoargs namedargs kr expty

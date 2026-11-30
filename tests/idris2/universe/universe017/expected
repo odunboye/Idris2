@@ -9,6 +9,16 @@ InferredBound:5:1--5:16
  5 | widen u v a = a
      ^^^^^^^^^^^^^^^
 
+Warning: Inferred universe bound in widenBy: ( pick: Bool) -> ( u, v: Level) -> ( a: Type (lsuc u)) -> {auto 0 {universeBound:1} : Builtin.LevelLTE (Builtin.lsuc u) (v)} -> Type v
+
+InferredBound:9:1--9:39
+ 5 | widen u v a = a
+ 6 |
+ 7 | export
+ 8 | widenBy : (pick : Bool) -> (u, v : Level) -> (a : Type (lsuc u)) -> Type v
+ 9 | widenBy True lower upper value = value
+     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
 2/2: Building InferredBoundImport (InferredBoundImport.idr)
 2/2: Building InferredBoundRejected (InferredBoundRejected.idr)
 Warning: InferredBoundRejected.bad was declared but never defined.
@@ -30,6 +40,16 @@ InferredBoundRejected:11:1--11:56
  10 |
  11 | badCycle : (u : Level) -> (a : Type (lsuc u)) -> Type u
       ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+Warning: InferredBoundRejected.branchBad was declared but never defined.
+
+InferredBoundRejected:14:1--14:19
+ 10 |
+ 11 | badCycle : (u : Level) -> (a : Type (lsuc u)) -> Type u
+ 12 | badCycle u a = a
+ 13 |
+ 14 | branchBad : Type 0
+      ^^^^^^^^^^^^^^^^^^
 
 Warning: InferredBoundRejected.escape was declared but never defined.
 
@@ -78,4 +98,14 @@ InferredBoundRejected:12:16--12:17
  11 | badCycle : (u : Level) -> (a : Type (lsuc u)) -> Type u
  12 | badCycle u a = a
                      ^
+
+Error: While processing right hand side of branchBad. Can't find an implementation for LevelLTE (LSuc LZero) LZero.
+
+InferredBoundRejected:15:13--15:47
+ 11 | badCycle : (u : Level) -> (a : Type (lsuc u)) -> Type u
+ 12 | badCycle u a = a
+ 13 |
+ 14 | branchBad : Type 0
+ 15 | branchBad = widenBy False lzero lzero (Type 0)
+                  ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
 

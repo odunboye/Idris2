@@ -63,23 +63,23 @@ missingIncremental ttcFile
                   pure False)
           (\error => pure False)
 
--- Infer a bound for a single-clause projection of a type-valued argument.
+-- Infer a bound when all clauses project the same type-valued parameter.
 -- Work before installing the claim, so callers only ever see the qualified type.
 inferProjectionBound : {auto c : Ref Ctxt Defs} ->
                        PDecl -> PDecl -> Core PDecl
 inferProjectionBound claim@(MkWithData cfc
                        (PClaim (MkPClaim qty vis opts ty@(MkWithData tfc (MkPTy names doc original)))))
-                     (MkWithData _ (PDef [MkPatClause fc lhs (PRef _ result) []])) =
+                     (MkWithData _ (PDef (MkPatClause fc lhs (PRef _ result) [] :: clauses))) =
   case infer original of
     Nothing => pure claim
-    Just (name, lower, upper, levelTypes) => do
+    Just (name, lower, upper, parameterTypes) => do
       defs <- get Ctxt
-      builtinLevels <- traverse (\n =>
+      resolvedTypes <- traverse (\(n, expected) =>
         case !(lookupCtxtName n (gamma defs)) of
-          [(_, _, def)] => pure (fullname def == builtin "Level")
-          _ => pure False) levelTypes
+          [(_, _, def)] => pure (fullname def == expected)
+          _ => pure False) parameterTypes
       evidenceType <- lookupCtxtExact (builtin "LevelLTE") (gamma defs)
-      if isJust evidenceType && all id builtinLevels
+      if isJust evidenceType && all id resolvedTypes
          then do let evidence = papply fc (PRef fc (builtin "LevelLTE"))
                                    [PBracketed fc lower, PBracketed fc upper]
                  let qualified = appendBound evidence original
@@ -125,25 +125,56 @@ inferProjectionBound claim@(MkWithData cfc
            Just (PRef _ ty) => if ty `elem` map fst args then Nothing else Just ty
            _ => Nothing
 
-    infer : PTerm -> Maybe (Name, PTerm, PTerm, List Name)
-    infer signatureTerm = do
+    variable : Name -> Bool
+    variable (UN n) = isPatternVariable n
+    variable _ = False
+
+    project : List Name -> PTerm -> Name -> Maybe (Name, List (Name, Name), Name)
+    project names lhs rhs = do
       (fname, patterns) <- arguments lhs []
-      guard (ty.nameList == [fname])
+      guard (length patterns == length names && length patterns == length (nub patterns))
+      parameter <- lookup rhs (zip patterns names)
+      guard (variable rhs)
+      pure (fname, zip names patterns, parameter)
+
+    preservesLevel : List Name -> List (Name, Name) -> Name -> Bool
+    preservesLevel names bindings levelParam =
+      case lookup levelParam bindings of
+           Just pat => variable pat && (pat == levelParam || not (pat `elem` names))
+           Nothing => False
+
+    sameProjection : Name -> List Name -> Name -> Name -> Name -> PClause -> Bool
+    sameProjection fn names parameter l r (MkPatClause _ lhs (PRef _ rhs) []) =
+      case project names lhs rhs of
+           Just (name, bindings, projected) =>
+             name == fn && projected == parameter &&
+             preservesLevel names bindings l && preservesLevel names bindings r
+           _ => False
+    sameProjection _ _ _ _ _ _ = False
+
+    infer : PTerm -> Maybe (Name, PTerm, PTerm, List (Name, Name))
+    infer signatureTerm = do
       (args, PApp _ (PType _) upper) <- signature signatureTerm | _ => Nothing
       let names = map fst args
-      guard (names == patterns && length names == length (nub names))
-      PApp _ (PType _) lower <- lookup result args | _ => Nothing
+      guard (length names == length (nub names))
+      (fname, bindings, projected) <- project names lhs result
+      guard (ty.nameList == [fname])
+      PApp _ (PType _) lower <- lookup projected args | _ => Nothing
       (l, lowerBound) <- level lower
       (r, upperBound) <- level upper
-      -- Distinct parameters can always satisfy a finite successor bound.
-      -- Same-parameter comparisons remain with the ordinary checker.
-      guard (l /= r)
-      -- This first pass has no additional parameters, including an
-      -- already-declared proof that the body can use.
-      guard (length names == 3)
+      -- Distinct parameters can satisfy a finite successor bound.
+      guard (l /= r && preservesLevel names bindings l && preservesLevel names bindings r)
+      guard (all (sameProjection fname names projected l r) clauses)
       lt <- levelType args l
       rt <- levelType args r
-      pure (fname, lowerBound, upperBound, [lt, rt])
+      -- Permit one Boolean selector. Other arguments might already carry
+      -- evidence, which this syntactic rule does not analyse.
+      selectors <- case filter (\n => n /= l && n /= r && n /= projected) names of
+                        [] => Just []
+                        [sel] => do boolType <- levelType args sel
+                                    pure [(boolType, NS (mkNamespace "Prelude.Basics") (UN (Basic "Bool")))]
+                        _ => Nothing
+      pure (fname, lowerBound, upperBound, (lt, builtin "Level") :: (rt, builtin "Level") :: selectors)
 
     appendBound : PTerm -> PTerm -> PTerm
     appendBound evidence (NewPi (MkWithData pfc (MkPBinderScope binder rest))) =

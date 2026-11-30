@@ -10,3 +10,6 @@ escape = widen
 
 badCycle : (u : Level) -> (a : Type (lsuc u)) -> Type u
 badCycle u a = a
+
+branchBad : Type 0
+branchBad = widenBy False lzero lzero (Type 0)
