@@ -48,6 +48,12 @@ interface Num a => Ord a => NumOrd a where
 
 Num a => Ord a => NumOrd a where
 
+classifyLiteral : Integer -> String
+classifyLiteral 0 = "zero"
+classifyLiteral 9223372036854775807 = "int64 maximum"
+classifyLiteral 9223372036854775808 = "above int64 maximum"
+classifyLiteral _ = "other"
+
 main : IO ()
 main = do
     let ints = the (HList _) [
@@ -147,3 +153,9 @@ main = do
     put $ imapProperty NumOrd (<= 1) ints
     put $ imapProperty NumOrd (>= 0) ints
     put $ imapProperty NumOrd (>= 1) ints
+
+
+    putStrLn "Integer patterns:"
+    let inputs : List String = ["0", "9223372036854775807", "9223372036854775808",
+                                "18446744073709551616"]
+    traverse_ (putStrLn . classifyLiteral . cast) inputs

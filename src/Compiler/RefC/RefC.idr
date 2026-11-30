@@ -416,9 +416,8 @@ integer_switch (MkAConstAlt c _  :: _) =
         (Ch x) => True
         _ => False
 
--- True when the constant-case alternatives are BI (arbitrary-precision Integer)
--- literals.  These cannot be compared via idris2_extractInt (int64 truncation)
--- and require the idris2_integer_eq_literal runtime helper instead.
+-- BI alternatives require exact comparison with the Integer representation.
+-- Extracting only the low 64 bits would let a large value match a small pattern.
 bigint_switch : List AConstAlt -> Bool
 bigint_switch [] = False
 bigint_switch (MkAConstAlt (BI _) _ :: _) = True
@@ -808,15 +807,14 @@ mutual
             True => do
                 if bigint_switch alts
                    then do
-                       -- BI (arbitrary-precision Integer) literals must not be
-                       -- compared via idris2_extractInt, which truncates to
-                       -- int64_t and silently gives wrong results for values
-                       -- outside [-2^63, 2^63-1].  Use the string-based helper
-                       -- which handles GMP and no-GMP modes correctly.
                        _ <- foldlC (\els, (MkAConstAlt c body) => do
                            case c of
-                               BI x => emit emptyFC
-                                   "\{els}if (idris2_integer_eq_literal(\{sc'}, \{cStringQuoted (show x)})) {"
+                               BI x =>
+                                   if x >= -9223372036854775808 && x <= 9223372036854775807
+                                       then emit emptyFC
+                                           "\{els}if (idris2_integer_eq_int64(\{sc'}, \{showInt64Min (cast x)})) {"
+                                       else emit emptyFC
+                                           "\{els}if (idris2_integer_eq_literal(\{sc'}, \{cStringQuoted (show x)})) {"
                                _ => throw $ InternalError
                                    "[refc] bigint_switch True but non-BI constant in AConstCase"
                            concaseBody env switchReturnVar "" [] body tailPosition

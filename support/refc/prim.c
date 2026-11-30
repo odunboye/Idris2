@@ -124,6 +124,26 @@ Value *idris2_crash(Value *msg) {
   IDRIS2_ABORT();
 }
 
+/* Compare a signed-width literal without parsing a decimal string.
+ * mpz_export also works where C long is only 32 bits. */
+int idris2_integer_eq_int64(Value *v, int64_t lit) {
+  Value_Integer *vi = (Value_Integer *)v;
+#ifndef IDRIS2_NO_GMP
+  if (IDRIS2_INT_IS_SMALL(vi))
+    return IDRIS2_INT_FAST(vi) == lit;
+
+  if (mpz_sgn(IDRIS2_INT_MPZ(vi)) != ((lit > 0) - (lit < 0)) ||
+      mpz_sizeinbase(IDRIS2_INT_MPZ(vi), 2) > 64)
+    return 0;
+  uint64_t magnitude = 0;
+  mpz_export(&magnitude, NULL, 1, sizeof magnitude, 0, 0, IDRIS2_INT_MPZ(vi));
+  uint64_t expected = lit < 0 ? UINT64_C(0) - (uint64_t)lit : (uint64_t)lit;
+  return magnitude == expected;
+#else
+  return vi->i == lit;
+#endif
+}
+
 /* Compare a Value_Integer against a decimal-string literal.
  * Previously AConstCase used idris2_extractInt (int64_t truncation) for
  * all integer patterns including BI x, silently failing for values outside
