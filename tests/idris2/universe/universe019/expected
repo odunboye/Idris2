@@ -1,0 +1,139 @@
+1/1: Building InferredBounds (InferredBounds.idr)
+Warning: Inferred universe bound in chain: ( u, v, w: Level) -> ( a: Type (lsuc u)) -> {auto 0 {universeBound:1} : Builtin.LevelLTE (Builtin.lsuc u) (v)} -> {auto 0 {universeBound:2} : Builtin.LevelLTE (v) (w)} -> Type w
+
+InferredBounds:13:1--16:12
+ 13 | chain u v w a =
+ 14 |   let intermediate = first u v a
+ 15 |       result = second v w intermediate
+ 16 |   in result
+
+Warning: Inferred universe bound in chainCase: ( pick: Bool) -> ( u, v, w: Level) -> ( a: Type (lsuc u)) -> {auto 0 {universeBound:1} : Builtin.LevelLTE (Builtin.lsuc u) (v)} -> {auto 0 {universeBound:2} : Builtin.LevelLTE (v) (w)} -> Type w
+
+InferredBounds:21:1--24:38
+ 21 | chainCase pick u v w a =
+ 22 |   case pick of
+ 23 |     True => let intermediate = first u v a in second v w intermediate
+ 24 |     False => second v w (first u v a)
+
+2/2: Building InferredBoundsImport (InferredBoundsImport.idr)
+2/2: Building InferredBoundsRejected (InferredBoundsRejected.idr)
+Warning: InferredBoundsRejected.badFirst was declared but never defined.
+
+InferredBoundsRejected:5:1--5:18
+ 1 | module InferredBoundsRejected
+ 2 |
+ 3 | import InferredBounds
+ 4 |
+ 5 | badFirst : Type 2
+     ^^^^^^^^^^^^^^^^^
+
+Warning: InferredBoundsRejected.badSecond was declared but never defined.
+
+InferredBoundsRejected:8:1--8:19
+ 4 |
+ 5 | badFirst : Type 2
+ 6 | badFirst = chain lzero lzero (lsuc (lsuc lzero)) (Type 0)
+ 7 |
+ 8 | badSecond : Type 0
+     ^^^^^^^^^^^^^^^^^^
+
+Warning: InferredBoundsRejected.caseBad was declared but never defined.
+
+InferredBoundsRejected:15:1--15:17
+ 11 | dropsSecond : (u, v, w : Level) -> (a : Type (lsuc u)) ->
+ 12 |               {auto 0 first : LevelLTE (lsuc u) v} -> Type w
+ 13 | dropsSecond = chain
+ 14 |
+ 15 | caseBad : Type 0
+      ^^^^^^^^^^^^^^^^
+
+Warning: InferredBoundsRejected.cycle was declared but never defined.
+
+InferredBoundsRejected:31:1--31:53
+ 27 |   let intermediate = adapt u v a
+ 28 |       result = needsVoid v w intermediate
+ 29 |   in result
+ 30 |
+ 31 | cycle : (u : Level) -> (a : Type (lsuc u)) -> Type u
+      ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+Warning: InferredBoundsRejected.dropsSecond was declared but never defined.
+
+InferredBoundsRejected:11:1--12:61
+ 11 | dropsSecond : (u, v, w : Level) -> (a : Type (lsuc u)) ->
+ 12 |               {auto 0 first : LevelLTE (lsuc u) v} -> Type w
+
+Warning: InferredBoundsRejected.halfQualified was declared but never defined.
+
+InferredBoundsRejected:25:1--25:67
+ 21 |
+ 22 | needsVoid : (v, w : Level) -> (a : Type v) -> {auto 0 bad : Void} -> Type w
+ 23 | needsVoid v w a = Nat
+ 24 |
+ 25 | halfQualified : (u, v, w : Level) -> (a : Type (lsuc u)) -> Type w
+      ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+Error: While processing right hand side of badFirst. Can't find an implementation for LevelLTE (LSuc LZero) LZero.
+
+InferredBoundsRejected:6:12--6:58
+ 2 |
+ 3 | import InferredBounds
+ 4 |
+ 5 | badFirst : Type 2
+ 6 | badFirst = chain lzero lzero (lsuc (lsuc lzero)) (Type 0)
+                ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+Error: While processing right hand side of badSecond. Can't find an implementation for LevelLTE (LSuc LZero) LZero.
+
+InferredBoundsRejected:9:13--9:52
+ 5 | badFirst : Type 2
+ 6 | badFirst = chain lzero lzero (lsuc (lsuc lzero)) (Type 0)
+ 7 |
+ 8 | badSecond : Type 0
+ 9 | badSecond = chain lzero (lsuc lzero) lzero (Type 0)
+                 ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+Error: While processing right hand side of dropsSecond. When unifying:
+    (u : Level) -> (v : Level) -> (w : Level) -> Type 1 -> {auto 0 _ : LevelLTE (lsuc u) v} -> {auto 0 _ : LevelLTE v w} -> Type
+and:
+    (u : Level) -> (v : Level) -> Level -> Type 1 -> {auto 0 _ : LevelLTE (lsuc u) v} -> Type
+Mismatch between: {auto 0 _ : LevelLTE v w} -> Type and Type.
+
+InferredBoundsRejected:13:15--13:20
+ 09 | badSecond = chain lzero (lsuc lzero) lzero (Type 0)
+ 10 |
+ 11 | dropsSecond : (u, v, w : Level) -> (a : Type (lsuc u)) ->
+ 12 |               {auto 0 first : LevelLTE (lsuc u) v} -> Type w
+ 13 | dropsSecond = chain
+                    ^^^^^
+
+Error: While processing right hand side of caseBad. Can't find an implementation for LevelLTE (LSuc LZero) LZero.
+
+InferredBoundsRejected:16:11--16:59
+ 12 |               {auto 0 first : LevelLTE (lsuc u) v} -> Type w
+ 13 | dropsSecond = chain
+ 14 |
+ 15 | caseBad : Type 0
+ 16 | caseBad = chainCase True lzero (lsuc lzero) lzero (Type 0)
+                ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+Error: While processing right hand side of halfQualified. Can't find an implementation for LevelLTE (LSuc u) v.
+
+InferredBoundsRejected:27:22--27:33
+ 23 | needsVoid v w a = Nat
+ 24 |
+ 25 | halfQualified : (u, v, w : Level) -> (a : Type (lsuc u)) -> Type w
+ 26 | halfQualified u v w a =
+ 27 |   let intermediate = adapt u v a
+                           ^^^^^^^^^^^
+
+Error: While processing right hand side of cycle. Can't find an implementation for LevelLTE (LSuc u) u.
+
+InferredBoundsRejected:32:26--32:37
+ 28 |       result = needsVoid v w intermediate
+ 29 |   in result
+ 30 |
+ 31 | cycle : (u : Level) -> (a : Type (lsuc u)) -> Type u
+ 32 | cycle u a = let result = adapt u u a in result
+                               ^^^^^^^^^^^
+

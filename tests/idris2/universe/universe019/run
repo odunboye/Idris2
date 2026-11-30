@@ -1,0 +1,5 @@
+. ../../../testutils.sh
+
+idris2 --check InferredBounds.idr
+idris2 --check InferredBoundsImport.idr
+idris2 --check InferredBoundsRejected.idr
