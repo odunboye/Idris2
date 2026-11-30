@@ -1,13 +1,12 @@
 . ../../testutils.sh
 
-# TCO stress tests: each case recurses 1 000 000 times.
-# A stack overflow would crash the process; success means TCO is working.
+# Exercise the RefC recursion paths with deep inputs and owned arguments.
 #
 # Tests:
 #   1. Direct self-recursion
 #   2. Mutual recursion (isEven / isOdd)
 #   3. CPS (higher-order tail calls through closures)
 #   4. >16-argument function (FUNStar / var_arglist dispatch path)
+#   5. Argument rotation and sharing
 
-idris2 --cg refc -o refc_tco TestTCO.idr
-$VALGRIND ./build/exec/refc_tco
+idris2_no_clean --cg refc -o refc_tco TestTCO.idr && $VALGRIND ./build/exec/refc_tco

@@ -2,14 +2,14 @@ module TestTCO
 
 -- Tail-call optimisation stress tests for the RefC backend.
 --
--- Each test exercises a different path through the trampoline:
+-- These cases exercise direct loops and the trampoline:
 --   1. Direct self-recursion (the common case)
 --   2. Mutually recursive functions (A → B → A → …)
 --   3. Continuation-passing style (higher-order tail calls via closures)
 --   4. A function with >16 arguments (FUNStar / vararglist path)
+--   5. A direct loop that swaps and shares owned arguments
 --
--- All tests recurse deeply enough (≥ 1 000 000 steps) that they would
--- overflow the C stack if TCO were not working correctly.
+-- The depth tests exceed the capacity of the C stack.
 
 -- 1. Direct tail-recursion ------------------------------------------------
 
@@ -58,6 +58,11 @@ loop17 0 a b c d e f g h i j k l m n o p = a + b + c + d + e + f +
 loop17 cnt a b c d e f g h i j k l m n o p =
   loop17 (cnt - 1) a b c d e f g h i j k l m n o p
 
+rotate : Int -> String -> String -> String -> String
+rotate 0 a b c = a ++ ":" ++ b ++ ":" ++ c
+rotate 1 a b c = rotate 0 c a c
+rotate n a b c = rotate (n - 1) b c a
+
 -- Main --------------------------------------------------------------------
 
 main : IO ()
@@ -77,3 +82,5 @@ main = do
   -- 4. >16 args / FUNStar path: 1 000 000 steps
   let r4 = loop17 1000000 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16
   putStrLn $ "loop17 1000000 = " ++ show r4
+
+  putStrLn $ rotate 3 ("a" ++ show r1) ("b" ++ show r2) ("c" ++ show r3)

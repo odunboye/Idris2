@@ -8,10 +8,10 @@ Value *Main_dupargs
 )
 {
     idris2_safepoint_poll();
-    Value *primVar_72 = idris2_add_Integer(var_0, idris2_newReference(var_0));
+    Value *primVar_73 = idris2_add_Integer(var_0, idris2_newReference(var_0));
     idris2_removeReference(var_0);
     idris2_removeReference(var_0);
-    return primVar_72;
+    return primVar_73;
 }
 Value *Main_last
 (
@@ -24,24 +24,27 @@ Value *Main_last
 ,   Value * var_1
 )
 {
-    idris2_safepoint_poll();
-    Value * tmp_70 = NULL;                                   // Main:8:8--8:14
-    if (NULL == var_0 /* _builtin.NIL [nil] */) {
-        tmp_70 = var_1;
-    } else if (NULL != var_0 /* _builtin.CONS [cons] */) {
-        Value *var_2 = ((Value_Constructor*)var_0)->args[0];
-        Value *var_3 = ((Value_Constructor*)var_0)->args[1];
-        idris2_newReference(var_2);
-        idris2_newReference(var_3);
-        idris2_removeReference(var_0);
-        idris2_removeReference(var_1);
-        Value *closure_71 = (Value *)idris2_mkClosure((Value *(*)())Main_last, 2, 2);
-                                                             // Main:10:20--10:24
-        ((Value_Closure*)closure_71)->args[0] = var_3;
-        ((Value_Closure*)closure_71)->args[1] = var_2;
-        tmp_70 = closure_71;
+    for (;;) {
+        idris2_safepoint_poll();
+        Value * tmp_70 = NULL;                               // Main:8:8--8:14
+        if (NULL == var_0 /* _builtin.NIL [nil] */) {
+            tmp_70 = var_1;
+        } else if (NULL != var_0 /* _builtin.CONS [cons] */) {
+            Value *var_2 = ((Value_Constructor*)var_0)->args[0];
+            Value *var_3 = ((Value_Constructor*)var_0)->args[1];
+            idris2_newReference(var_2);
+            idris2_newReference(var_3);
+            idris2_removeReference(var_0);
+            idris2_removeReference(var_1);
+            Value *self_arg_71 = var_3;                      // Main:10:20--10:24
+            Value *self_arg_72 = var_2;                      // Main:10:20--10:24
+            var_0 = self_arg_71;                             // Main:10:20--10:24
+            var_1 = self_arg_72;                             // Main:10:20--10:24
+            continue;                                        // Main:10:20--10:24
+            tmp_70 = NULL;
+        }
+        return tmp_70;
     }
-    return tmp_70;
 }
 Value *Main_main_0
 (

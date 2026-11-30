@@ -439,7 +439,38 @@ const2Integer c i =
         (B64 x) => "UINT64_C(\{show x})"
         _ => show i
 
-data TailPositionStatus = InTailPosition | NotInTailPosition
+data TailPositionStatus
+    = InTailPosition
+    | InSelfTailPosition Name (List Int)
+    | NotInTailPosition
+
+hasSelfTail : Name -> Nat -> ANF -> Bool
+hasSelfTail target arity (ALet _ _ _ body) =
+    hasSelfTail target arity body
+hasSelfTail target arity (AConCase _ _ alts def) =
+    any (\(MkAConAlt _ _ _ _ body) => hasSelfTail target arity body) alts
+    || any (hasSelfTail target arity) def
+hasSelfTail target arity (AConstCase _ _ alts def) =
+    any (\(MkAConstAlt _ body) => hasSelfTail target arity body) alts
+    || any (hasSelfTail target arity) def
+hasSelfTail target arity (AAppName _ Nothing n args) = n == target && length args == arity
+hasSelfTail _ _ _ = False
+
+-- Materialize all argument references before overwriting any C parameter.
+-- The same owned/borrowed accounting as a closure handles duplicate args.
+restartSelf : {auto a : Ref ArgCounter Nat}
+           -> {auto oft : Ref OutfileText Output}
+           -> {auto il : Ref IndentLevel Nat}
+           -> FC -> Owned -> List Int -> List AVar -> Core String
+restartSelf fc owned params args = do
+    next <- traverse (\arg => do
+        tmp <- getNextCounter
+        let name = "self_arg_\{tmp}"
+        emit fc "Value *\{name} = \{arg};"
+        pure name) (avarsToC owned args)
+    traverse_ (\(parameter, value) => emit fc "var_\{show parameter} = \{value};") (zip params next)
+    emit fc "continue;"
+    pure "NULL"
 
 ||| The function takes as arguments the current ReuseMap and the constructors that will be used.
 ||| Returns constructor variables to remove and constructors to reuse.
@@ -536,11 +567,15 @@ mutual
                       -> Core String
 
     cStatementsFromANF (AV fc x) _ = pure $ avarToC !(get EnvTracker) x
-    cStatementsFromANF (AAppName fc _ n args) tailPosition = do
+    cStatementsFromANF (AAppName fc lazy n args) tailPosition = do
         let nargs = length args
         case tailPosition of
             InTailPosition => makeClosure fc n args 0
-            _ => if nargs > MaxExtractFunArgs
+            InSelfTailPosition target params =>
+                if isNothing lazy && n == target && nargs == length params
+                    then restartSelf fc (!(get EnvTracker)).owned params args
+                    else makeClosure fc n args 0
+            NotInTailPosition => if nargs > MaxExtractFunArgs
                 then pure "idris2_trampoline(\{!(makeClosure fc n args 0)})"
                 else do
                     env <- get EnvTracker
@@ -552,7 +587,7 @@ mutual
        env <- get EnvTracker
        pure $ (case tailPosition of
            NotInTailPosition =>          "idris2_apply_closure"
-           InTailPosition    => "idris2_tailcall_apply_closure") ++ "(\{avarToC env closure}, \{avarToC env arg})"
+           _                 => "idris2_tailcall_apply_closure") ++ "(\{avarToC env closure}, \{avarToC env arg})"
 
     cStatementsFromANF (ALet fc var value body) tailPosition = do
         env <- get EnvTracker
@@ -1391,7 +1426,8 @@ createCFunctions : {auto c : Ref Ctxt Defs}
                 -> Core ()
 createCFunctions n (MkAFun args anf) = do
     let nargs = length args
-    let fn = "Value *\{cName !(getFullName n)}"
+    fullName <- getFullName n
+    let fn = "Value *\{cName fullName}"
             ++ (if nargs == 0 then "(void)"
                else if nargs > MaxExtractFunArgs then "(Value *var_arglist[\{show nargs}])"
                else ("\n(\n" ++ (showSep "\n" $ addCommaToList (map (\i =>  "  Value * var_" ++ (show i)) args))) ++ "\n)")
@@ -1404,6 +1440,11 @@ createCFunctions n (MkAFun args anf) = do
     emit EmptyFC fn
     emit EmptyFC "{"
     increaseIndentation
+    let selfTail = nargs <= MaxExtractFunArgs && hasSelfTail fullName nargs anf
+    let position = if selfTail then InSelfTailPosition fullName args else InTailPosition
+    when selfTail $ do
+        emit EmptyFC "for (;;) {"
+        increaseIndentation
     emit EmptyFC "idris2_safepoint_poll();"
     when (nargs > MaxExtractFunArgs) $ do
       _ <- foldlC (\i, j => do
@@ -1412,7 +1453,10 @@ createCFunctions n (MkAFun args anf) = do
       pure ()
     removeVars (varName <$> Prelude.toList shouldDrop)
     _ <- newRef EnvTracker (MkEnv bodyFreeVars empty)
-    emit EmptyFC $ "return \{!(cStatementsFromANF anf InTailPosition)};"
+    emit EmptyFC $ "return \{!(cStatementsFromANF anf position)};"
+    when selfTail $ do
+        decreaseIndentation
+        emit EmptyFC "}"
     decreaseIndentation
     emit EmptyFC  "}\n"
     emit EmptyFC  ""
