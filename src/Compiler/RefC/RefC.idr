@@ -233,6 +233,8 @@ record Env where
   owned : Owned
   reuseMap : ReuseMap
   letBodyUses : SortedMap Int (SortedSet AVar)
+  immortalLocals : SortedSet AVar
+  primitiveComparisons : SortedMap Name (PrimType, String)
 
 -- Each ANF let binder has a distinct local number within a function.
 -- Save its continuation's free variables while walking bottom-up, so
@@ -354,19 +356,32 @@ removeReuseConstructors : {auto oft : Ref OutfileText Output}
                         -> Core ()
 removeReuseConstructors = applyFunctionToVars "idris2_removeReuseConstructor"
 
+-- Int32 and Bits32 may allocate on a 32-bit target. Keep their ordinary
+-- ownership operations unless code generation knows the target representation.
+immortalLiteral : ANF -> Bool
+immortalLiteral (APrimVal _ (I _)) = True
+immortalLiteral (APrimVal _ (I8 _)) = True
+immortalLiteral (APrimVal _ (I16 _)) = True
+immortalLiteral (APrimVal _ (I64 _)) = True
+immortalLiteral (APrimVal _ (B8 _)) = True
+immortalLiteral (APrimVal _ (B16 _)) = True
+immortalLiteral (APrimVal _ (B64 _)) = True
+immortalLiteral (APrimVal _ (Db _)) = True
+immortalLiteral (APrimVal _ (Ch _)) = True
+immortalLiteral (APrimVal _ (Str _)) = True
+immortalLiteral (APrimVal _ (BI n)) = n >= 0 && n < 100
+immortalLiteral _ = False
+
 avarToC : Env -> AVar -> String
 avarToC env var =
-    if contains var env.owned then varName var
+    if contains var env.owned || contains var env.immortalLocals then varName var
         -- case when the variable is borrowed
     else "idris2_newReference(" ++ varName var ++ ")"
 
-avarsToC : Owned -> List AVar -> List String
+avarsToC : Env -> List AVar -> List String
 avarsToC _ [] = []
-avarsToC owned (v::vars) =
-  let v' = varName v in
-      if contains v owned
-          then v'::avarsToC (delete v owned) vars
-          else "idris2_newReference(\{v'})"::avarsToC owned vars -- when v is borrowed
+avarsToC env (v :: vars) =
+    avarToC env v :: avarsToC ({owned $= delete v} env) vars
 
 -- External primitives mix transferred payloads with borrowed containers and
 -- ignored type/world arguments. Only transferred arguments need a retained
@@ -517,13 +532,13 @@ hasSelfTail _ _ _ _ = False
 restartSelf : {auto a : Ref ArgCounter Nat}
            -> {auto oft : Ref OutfileText Output}
            -> {auto il : Ref IndentLevel Nat}
-           -> FC -> Owned -> List Int -> List AVar -> Core String
-restartSelf fc owned params args = do
+           -> FC -> Env -> List Int -> List AVar -> Core String
+restartSelf fc env params args = do
     next <- traverse (\arg => do
         tmp <- getNextCounter
         let name = "self_arg_\{tmp}"
         emit fc "Value *\{name} = \{arg};"
-        pure name) (avarsToC owned args)
+        pure name) (avarsToC env args)
     traverse_ (\(parameter, value) => emit fc "var_\{show parameter} = \{value};") (zip params next)
     emit fc "continue;"
     pure "NULL"
@@ -630,9 +645,39 @@ mutual
         let valueEnv = { reuseMap $= (`intersectionMap` usedCons) } (moveFromOwnedToBorrowed env borrowVal)
         put EnvTracker valueEnv
         emit fc $ "Value * var_\{show var} = \{!(cStatementsFromANF value NotInTailPosition)};"
-        unless (contains (ALocal var) usedVars) $ emit fc $ "idris2_removeReference(var_\{show var});"
-        put EnvTracker ({ owned := owned', reuseMap $= (`differenceMap` usedCons) } env)
+        unless (contains (ALocal var) usedVars || immortalLiteral value) $
+            emit fc $ "idris2_removeReference(var_\{show var});"
+        let known = if immortalLiteral value then insert (ALocal var) env.immortalLocals else env.immortalLocals
+        put EnvTracker ({ owned := owned', reuseMap $= (`differenceMap` usedCons), immortalLocals := known } env)
         cStatementsFromANF body tailPosition
+
+    boxedNamedCall : {auto a : Ref ArgCounter Nat}
+                   -> {auto oft : Ref OutfileText Output}
+                   -> {auto il : Ref IndentLevel Nat}
+                   -> {auto e : Ref EnvTracker Env}
+                   -> {auto _ : Ref ConstDef (SortedMap Constant ConstDef)}
+                   -> FC -> Maybe LazyReason -> Name -> List AVar -> TailPositionStatus -> Core String
+    boxedNamedCall fc lazy n args tailPosition = do
+        let nargs = length args
+        case tailPosition of
+            InTailPosition => makeClosure fc n args 0
+            InConstructorTailPosition params con => do
+                callEnv <- get EnvTracker
+                put EnvTracker con.owner
+                node <- cStatementsFromANF (ACon con.loc con.name con.info con.tag con.fields) NotInTailPosition
+                emit fc "*refc_destination = \{node};"
+                emit fc "refc_destination = &((Value_Constructor*)\{node})->args[\{show con.destination}];"
+                restartSelf fc callEnv params args
+            InSelfTailPosition target params _ =>
+                if isNothing lazy && n == target && nargs == length params
+                    then restartSelf fc !(get EnvTracker) params args
+                    else makeClosure fc n args 0
+            NotInTailPosition => if nargs > MaxExtractFunArgs
+                then pure "idris2_trampoline(\{!(makeClosure fc n args 0)})"
+                else do
+                    env <- get EnvTracker
+                    let args' = avarsToC env args
+                    pure "idris2_trampoline(\{cName n}(\{concat $ intersperse ", " args'}))"
 
     cStatementsFromANF : {auto a : Ref ArgCounter Nat}
                       -> {auto oft : Ref OutfileText Output}
@@ -644,27 +689,19 @@ mutual
                       -> Core String
 
     cStatementsFromANF (AV fc x) _ = pure $ avarToC !(get EnvTracker) x
-    cStatementsFromANF (AAppName fc lazy n args) tailPosition = do
-        let nargs = length args
-        case tailPosition of
-            InTailPosition => makeClosure fc n args 0
-            InConstructorTailPosition params con => do
-                callEnv <- get EnvTracker
-                put EnvTracker con.owner
-                node <- cStatementsFromANF (ACon con.loc con.name con.info con.tag con.fields) NotInTailPosition
-                emit fc "*refc_destination = \{node};"
-                emit fc "refc_destination = &((Value_Constructor*)\{node})->args[\{show con.destination}];"
-                restartSelf fc callEnv.owned params args
-            InSelfTailPosition target params _ =>
-                if isNothing lazy && n == target && nargs == length params
-                    then restartSelf fc (!(get EnvTracker)).owned params args
-                    else makeClosure fc n args 0
-            NotInTailPosition => if nargs > MaxExtractFunArgs
-                then pure "idris2_trampoline(\{!(makeClosure fc n args 0)})"
-                else do
-                    env <- get EnvTracker
-                    let args' = avarsToC env.owned args
-                    pure "idris2_trampoline(\{cName n}(\{concat $ intersperse ", " args'}))"
+    cStatementsFromANF (AAppName fc Nothing n [x, y]) NotInTailPosition = do
+        env <- get EnvTracker
+        case lookup n env.primitiveComparisons of
+            Just (ty, op) => do
+                let vt = "idris2_vp_to_" ++ cPrimType ty
+                let out = "primitive_cmp_" ++ !(getNextCounter)
+                emit fc "Value *\{out} = idris2_mkBool(\{vt}(\{varName x}) \{op} \{vt}(\{varName y}));"
+                let consumed = difference (intersection env.owned (fromList [x, y])) env.immortalLocals
+                removeVars (map varName $ Prelude.toList consumed)
+                pure out
+            Nothing => boxedNamedCall fc Nothing n [x, y] NotInTailPosition
+    cStatementsFromANF (AAppName fc lazy n args) tailPosition =
+        boxedNamedCall fc lazy n args tailPosition
 
     cStatementsFromANF (AUnderApp fc n missing args) _ = makeClosure fc n args missing
     cStatementsFromANF (AApp fc _ closure arg) tailPosition = do
@@ -732,9 +769,10 @@ mutual
               let ownedVars = if contains v env.owned then singleton v else empty
               in (avarToC env v) :: argsVect (moveFromOwnedToBorrowed env ownedVars) vars
 
-        emit fc $ "Value *" ++ resultVar ++ " = " ++ cOp op (argsVect !(get EnvTracker) args) ++ ";"
-        -- Removing arguments that apply to primitive functions
-        removeVars $ toList $ map varName args
+        env <- get EnvTracker
+        emit fc $ "Value *" ++ resultVar ++ " = " ++ cOp op (argsVect env args) ++ ";"
+        -- Primitive operations borrow their operands up to this release.
+        removeVars $ map varName $ filter (\v => not (contains v env.immortalLocals)) (toList args)
         pure resultVar
 
     cStatementsFromANF (AExtPrim fc _ p args) _ = do
@@ -1498,6 +1536,206 @@ additionalFFIStub name argTypes retType =
     " (*" ++ cName name ++ ")(" ++
     (concat $ intersperse ", " $ map cTypeOfCFType argTypes) ++ ") = (void*)" ++ cName name ++ "_refc_unimplemented;\n"
 
+-- Only emit a scalar worker after all paths have been checked. The boxed
+-- wrapper remains the public ABI, including for closures and indirect calls.
+data ScalarRep = Number PrimType | Predicate
+
+Eq ScalarRep where
+    Number a == Number b = a == b
+    Predicate == Predicate = True
+    _ == _ = False
+
+nativeType : PrimType -> Maybe String
+nativeType IntType = Just "int64_t"
+nativeType Int8Type = Just "int8_t"
+nativeType Int16Type = Just "int16_t"
+nativeType Int32Type = Just "int32_t"
+nativeType Int64Type = Just "int64_t"
+nativeType Bits8Type = Just "uint8_t"
+nativeType Bits16Type = Just "uint16_t"
+nativeType Bits32Type = Just "uint32_t"
+nativeType Bits64Type = Just "uint64_t"
+nativeType CharType = Just "uint32_t"
+nativeType DoubleType = Just "double"
+nativeType _ = Nothing
+
+scalarType : ScalarRep -> Maybe String
+scalarType (Number ty) = nativeType ty
+scalarType Predicate = Just "int"
+
+scalarConstant : Constant -> Maybe (ScalarRep, String)
+scalarConstant c = do
+    ty <- primType c
+    _ <- nativeType ty
+    case c of
+        Db _ => Nothing
+        _ => Just (Number ty, const2Integer c 0)
+
+scalarComparison : PrimFn 2 -> Maybe (PrimType, String)
+scalarComparison (EQ ty) = Just (ty, "==")
+scalarComparison (LT ty) = Just (ty, "<")
+scalarComparison (LTE ty) = Just (ty, "<=")
+scalarComparison (GTE ty) = Just (ty, ">=")
+scalarComparison (GT ty) = Just (ty, ">")
+scalarComparison _ = Nothing
+
+scalarArithmetic : PrimFn 2 -> Maybe (PrimType, String)
+scalarArithmetic (Add ty) = Just (ty, "+")
+scalarArithmetic (Sub ty) = Just (ty, "-")
+scalarArithmetic (Mul ty) = Just (ty, "*")
+scalarArithmetic (BAnd ty) = Just (ty, "&")
+scalarArithmetic (BOr ty) = Just (ty, "|")
+scalarArithmetic (BXOr ty) = Just (ty, "^")
+scalarArithmetic _ = Nothing
+
+signedWidth : PrimType -> Maybe Nat
+signedWidth IntType = Just 64
+signedWidth Int8Type = Just 8
+signedWidth Int16Type = Just 16
+signedWidth Int32Type = Just 32
+signedWidth Int64Type = Just 64
+signedWidth _ = Nothing
+
+scalarBinary : PrimType -> String -> String -> String -> Maybe String
+scalarBinary ty op x y = do
+    ct <- nativeType ty
+    if ty == DoubleType
+        then if op == "+" || op == "-" || op == "*" then Just "(\{x} \{op} \{y})" else Nothing
+        else if ty == CharType then Nothing else
+            let bits = "((uint64_t)\{x} \{op} (uint64_t)\{y})" in
+            case signedWidth ty of
+                Just width => Just "((\{ct})idris2_signed_bits(\{bits}, \{show width}))"
+                Nothing => Just "((\{ct})\{bits})"
+
+-- Verify the resolved method's body. A user definition with the same name
+-- or operator spelling does not qualify unless it computes this exact test.
+comparisonBody : ANFDef -> Maybe (PrimType, String)
+comparisonBody (MkAFun [a, b] (ALet _ result (AOp _ Nothing op [ALocal x, ALocal y])
+    (AConstCase _ (ALocal scrutinee) [MkAConstAlt zero (APrimVal _ no)]
+        (Just (APrimVal _ yes))))) =
+    if a == x && b == y && result == scrutinee &&
+       show zero == "0" && show no == "0" && show yes == "1"
+        then do
+            result@(ty, _) <- scalarComparison op
+            _ <- nativeType ty
+            Just result
+        else Nothing
+comparisonBody _ = Nothing
+
+record ScalarPlan where
+    constructor MkScalarPlan
+    rep : ScalarRep
+    -- A destination is a local assignment, or Nothing for a function return.
+    emitTo : Maybe String -> List String
+
+scalarValue : ScalarRep -> String -> ScalarPlan
+scalarValue rep value = MkScalarPlan rep $ \to => case to of
+    Just dest => ["\{dest} = \{value};"]
+    Nothing => ["return \{value};"]
+
+scalarLocal : SortedMap Int ScalarRep -> AVar -> Maybe (ScalarRep, String)
+scalarLocal env (ALocal i) = do
+    ty <- lookup i env
+    Just (ty, varName (ALocal i))
+scalarLocal _ ANull = Nothing
+
+scalarOperand : SortedMap Int ScalarRep -> PrimType -> AVar -> Maybe String
+scalarOperand env ty v = do
+    (rep, name) <- scalarLocal env v
+    if rep == Number ty then Just name else Nothing
+
+caseLiteral : ScalarRep -> Constant -> Maybe String
+caseLiteral Predicate c =
+    case show c of
+        "0" => Just "0"
+        "1" => Just "1"
+        _ => Nothing
+caseLiteral rep c = do
+    (actual, text) <- scalarConstant c
+    if actual == rep then Just text else Nothing
+
+scalarPlan : SortedMap Name (PrimType, String) -> Name -> List Int -> PrimType
+          -> SortedMap Int ScalarRep -> ANF -> Maybe ScalarPlan
+scalarPlan comparisons self params ty env (AV _ v) = do
+    (rep, name) <- scalarLocal env v
+    Just (scalarValue rep name)
+scalarPlan comparisons self params ty env (APrimVal _ c) = do
+    (rep, value) <- scalarConstant c
+    Just (scalarValue rep value)
+scalarPlan comparisons self params ty env (AOp _ Nothing op [x, y]) =
+    case scalarComparison op of
+        Just (operand, symbol) => do
+            left <- scalarOperand env operand x
+            right <- scalarOperand env operand y
+            Just (scalarValue Predicate "(\{left} \{symbol} \{right})")
+        Nothing => do
+            (operand, symbol) <- scalarArithmetic op
+            left <- scalarOperand env operand x
+            right <- scalarOperand env operand y
+            expr <- scalarBinary operand symbol left right
+            Just (scalarValue (Number operand) expr)
+scalarPlan comparisons self params ty env (AAppName _ Nothing name args) =
+    if name == self && length args == length params then do
+        values <- traverse (scalarOperand env ty) args
+        ct <- nativeType ty
+        let worker = "__idris2_refc_scalar_" ++ cName self
+        Just $ MkScalarPlan (Number ty) $ \dest => case dest of
+            Just target => ["\{target} = \{worker}(\{showSep ", " values});"]
+            Nothing =>
+                let zipped = zip params values in
+                map (\(i, v) => "\{ct} next_\{show i} = \{v};") zipped ++
+                map (\(i, _) => "\{varName (ALocal i)} = next_\{show i};") zipped ++ ["continue;"]
+    else case args of
+        [x, y] => do
+            (operand, symbol) <- lookup name comparisons
+            left <- scalarOperand env operand x
+            right <- scalarOperand env operand y
+            Just (scalarValue Predicate "(\{left} \{symbol} \{right})")
+        _ => Nothing
+scalarPlan comparisons self params ty env (ALet _ i value body) = do
+    v <- scalarPlan comparisons self params ty env value
+    ct <- scalarType v.rep
+    b <- scalarPlan comparisons self params ty (insert i v.rep env) body
+    let local = varName (ALocal i)
+    Just $ MkScalarPlan b.rep $ \dest =>
+        ["\{ct} \{local};"] ++ v.emitTo (Just local) ++ b.emitTo dest
+scalarPlan comparisons self params ty env (AConstCase _ scrutinee alts def) = do
+    (tested, variable) <- scalarLocal env scrutinee
+    branches <- traverse (\(MkAConstAlt c body) => do
+        condition <- caseLiteral tested c
+        plan <- scalarPlan comparisons self params ty env body
+        Just (condition, plan)) alts
+    fallback <- traverse (scalarPlan comparisons self params ty env) def
+    let plans = map snd branches ++ maybe [] pure fallback
+    first <- head' plans
+    if null branches || not (all (\p => p.rep == first.rep) plans) then Nothing else do
+        if isNothing fallback && not (tested == Predicate && sort (map fst branches) == ["0", "1"])
+            then Nothing
+            else Just $ MkScalarPlan first.rep $ \dest =>
+                concatMap (\(lit, p) => ["if (\{variable} == \{lit}) {"] ++
+                    map ("    " ++) (p.emitTo dest) ++ ["} else "]) branches ++
+                ["{"] ++ (case fallback of
+                    Just p => map ("    " ++) (p.emitTo dest)
+                    Nothing => ["    IDRIS2_ABORT();"]) ++ ["}"]
+scalarPlan _ _ _ _ _ _ = Nothing
+
+-- Parameter types are established by actual typed uses in the body. This
+-- prevents unboxing unused, erased, or polymorphic wrapper arguments.
+scalarEvidence : SortedMap Name (PrimType, String) -> PrimType -> Int -> ANF -> Bool
+scalarEvidence comparisons ty param (ALet _ _ value body) =
+    scalarEvidence comparisons ty param value || scalarEvidence comparisons ty param body
+scalarEvidence comparisons ty param (AOp _ Nothing op [a, b]) =
+    let operand = scalarArithmetic op <|> scalarComparison op in
+        (map fst operand == Just ty) && (ALocal param == a || ALocal param == b)
+scalarEvidence comparisons ty param (AAppName _ Nothing name args) =
+    map fst (lookup name comparisons) == Just ty && elem (ALocal param) args
+scalarEvidence comparisons ty param (AConstCase _ sc alts def) =
+    any (\(MkAConstAlt c body) =>
+        (sc == ALocal param && primType c == Just ty) ||
+        scalarEvidence comparisons ty param body) alts ||
+    any (scalarEvidence comparisons ty param) def
+scalarEvidence _ _ _ _ = False
+
 createCFunctions : {auto c : Ref Ctxt Defs}
                 -> {auto a : Ref ArgCounter Nat}
                 -> {auto _ : Ref ConstDef (SortedMap Constant ConstDef)}
@@ -1508,10 +1746,11 @@ createCFunctions : {auto c : Ref Ctxt Defs}
                 -> {auto sd : Ref StructDecls (SortedMap String (List (String, CFType)))}
                 -> {auto cb : Ref CallbackDecls (SortedMap String (List CFType, CFType, Bool))}
                 -> {default [] additionalFFILangs : List String}
+                -> SortedMap Name (PrimType, String)
                 -> Name
                 -> ANFDef
                 -> Core ()
-createCFunctions n (MkAFun args anf) = do
+createCFunctions comparisons n (MkAFun args anf) = do
     let nargs = length args
     fullName <- getFullName n
     let fn = "Value *\{cName fullName}"
@@ -1520,57 +1759,93 @@ createCFunctions n (MkAFun args anf) = do
                else ("\n(\n" ++ (showSep "\n" $ addCommaToList (map (\i =>  "  Value * var_" ++ (show i)) args))) ++ "\n)")
     update FunctionDefinitions $ \otherDefs => (fn ++ ";\n") :: otherDefs
 
-    let argsVars = fromList $ ALocal <$> args
-    let (bodyFreeVars, letUses) = letBodyFreeVariables anf
-    let shouldDrop = difference argsVars bodyFreeVars
-    let argsNrs = getArgsNrList args Z
-    emit EmptyFC fn
-    emit EmptyFC "{"
-    increaseIndentation
-    let constructorTail = nargs <= MaxExtractFunArgs && hasSelfTail fullName nargs True anf
-    let selfTail = constructorTail || (nargs <= MaxExtractFunArgs && hasSelfTail fullName nargs False anf)
-    let position = if selfTail then InSelfTailPosition fullName args constructorTail else InTailPosition
-    when constructorTail $ do
-        emit EmptyFC "Value *refc_result = NULL;"
-        emit EmptyFC "Value **refc_destination = &refc_result;"
-    when selfTail $ do
-        emit EmptyFC "for (;;) {"
+    let candidates = [Bits64Type, IntType, Int64Type, Bits32Type, Int32Type,
+                      Bits16Type, Int16Type, Bits8Type, Int8Type, CharType, DoubleType]
+    let planned = head' $ mapMaybe (\ty => do
+            ct <- nativeType ty
+            if not (all (\i => scalarEvidence comparisons ty i anf) args) then Nothing else do
+                plan <- scalarPlan comparisons fullName args ty
+                    (fromList (map (\i => (i, Number ty)) args)) anf
+                if plan.rep == Number ty then Just (ty, ct, plan) else Nothing) candidates
+    let scalar = if nargs == 0 || nargs > MaxExtractFunArgs then Nothing else planned
+    case scalar of
+        Just (ty, ct, plan) => do
+            let worker = "__idris2_refc_scalar_" ++ cName fullName
+            let nativeArgs = map (\i => ct ++ " " ++ varName (ALocal i)) args
+            let unboxedArgs = map (\i => "scalar_" ++ show i) args
+            emit EmptyFC "static \{ct} \{worker}(\{showSep ", " nativeArgs}) {"
+            emit EmptyFC "    for (;;) {"
+            emit EmptyFC "        idris2_safepoint_poll();"
+            traverse_ (emit EmptyFC . ("        " ++)) (plan.emitTo Nothing)
+            emit EmptyFC "    }"
+            emit EmptyFC "}"
+            emit EmptyFC fn
+            emit EmptyFC "{"
+            increaseIndentation
+            traverse_ (\(i, tmp) => emit EmptyFC
+                "\{ct} \{tmp} = idris2_vp_to_\{cPrimType ty}(\{varName (ALocal i)});")
+                (zip args unboxedArgs)
+            removeVars (map (varName . ALocal) args)
+            emit EmptyFC "return (Value*)idris2_mk\{cPrimType ty}(\{worker}(\{showSep ", " unboxedArgs}));"
+            decreaseIndentation
+            emit EmptyFC "}\n"
+        Nothing => emitBoxedFunction fullName fn args anf
+
+  where
+    emitBoxedFunction : Name -> String -> List Int -> ANF -> Core ()
+    emitBoxedFunction fullName fn args anf = do
+        let nargs = length args
+        let argsVars = fromList $ ALocal <$> args
+        let (bodyFreeVars, letUses) = letBodyFreeVariables anf
+        let shouldDrop = difference argsVars bodyFreeVars
+        let argsNrs = getArgsNrList args Z
+        emit EmptyFC fn
+        emit EmptyFC "{"
         increaseIndentation
-    emit EmptyFC "idris2_safepoint_poll();"
-    when (nargs > MaxExtractFunArgs) $ do
-      _ <- foldlC (\i, j => do
-         emit EmptyFC "Value *var_\{show j} = var_arglist[\{show i}];"
-         pure $ i + 1) 0 args
-      pure ()
-    removeVars (varName <$> Prelude.toList shouldDrop)
-    _ <- newRef EnvTracker (MkEnv bodyFreeVars empty letUses)
-    result <- cStatementsFromANF anf position
-    case constructorTail of
-        True => do
-            emit EmptyFC "if (refc_destination == &refc_result) return \{result};"
-            emit EmptyFC "*refc_destination = idris2_trampoline(\{result});"
-            emit EmptyFC "return refc_result;"
-        False => emit EmptyFC "return \{result};"
-    when selfTail $ do
+        let constructorTail = nargs <= MaxExtractFunArgs && hasSelfTail fullName nargs True anf
+        let selfTail = constructorTail || (nargs <= MaxExtractFunArgs && hasSelfTail fullName nargs False anf)
+        let position = if selfTail then InSelfTailPosition fullName args constructorTail else InTailPosition
+        when constructorTail $ do
+            emit EmptyFC "Value *refc_result = NULL;"
+            emit EmptyFC "Value **refc_destination = &refc_result;"
+        when selfTail $ do
+            emit EmptyFC "for (;;) {"
+            increaseIndentation
+        emit EmptyFC "idris2_safepoint_poll();"
+        when (nargs > MaxExtractFunArgs) $ do
+          _ <- foldlC (\i, j => do
+             emit EmptyFC "Value *var_\{show j} = var_arglist[\{show i}];"
+             pure $ i + 1) 0 args
+          pure ()
+        removeVars (varName <$> Prelude.toList shouldDrop)
+        _ <- newRef EnvTracker (MkEnv bodyFreeVars empty letUses empty comparisons)
+        result <- cStatementsFromANF anf position
+        case constructorTail of
+            True => do
+                emit EmptyFC "if (refc_destination == &refc_result) return \{result};"
+                emit EmptyFC "*refc_destination = idris2_trampoline(\{result});"
+                emit EmptyFC "return refc_result;"
+            False => emit EmptyFC "return \{result};"
+        when selfTail $ do
+            decreaseIndentation
+            emit EmptyFC "}"
         decreaseIndentation
-        emit EmptyFC "}"
-    decreaseIndentation
-    emit EmptyFC  "}\n"
-    emit EmptyFC  ""
-    pure ()
+        emit EmptyFC  "}\n"
+        emit EmptyFC  ""
+        pure ()
 
 
-createCFunctions n (MkACon Nothing _ _) = do
+createCFunctions comparisons n (MkACon Nothing _ _) = do
   let n' = cName n
   update FunctionDefinitions $ \otherDefs => "char const idris2_constr_\{n'}[];" :: otherDefs
   emit EmptyFC "char const idris2_constr_\{n'}[] = \{cStringQuoted $ show n};"
   pure ()
 
-createCFunctions n (MkACon tag arity nt) = do
+createCFunctions comparisons n (MkACon tag arity nt) = do
   emit EmptyFC $ ( "// \{show n} Constructor tag " ++ show tag ++ " arity " ++ show arity) -- Nothing to compile here
 
 
-createCFunctions n (MkAForeign ccs fargs ret) = do
+createCFunctions comparisons n (MkAForeign ccs fargs ret) = do
   -- Collect CFStruct types for struct descriptor codegen (always).
   let allStructs = foldl (\m, ft => mergeWith const m (collectCFStructs ft))
                          empty (ret :: fargs)
@@ -1697,7 +1972,7 @@ createCFunctions n (MkAForeign ccs fargs ret) = do
        in Just (var, args, result, hw)
     callbackArg _ = Nothing
 
-createCFunctions n (MkAError exp) = throw $ InternalError "[refc] Error with expression: \{show exp}"
+createCFunctions comparisons n (MkAError exp) = throw $ InternalError "[refc] Error with expression: \{show exp}"
 -- not really total but this way this internal error does not contaminate everything else
 
 
@@ -1780,7 +2055,8 @@ generateCSourceFile defs outn =
      _ <- newRef IndentLevel 0
      _ <- newRef StructDecls (the (SortedMap String (List (String, CFType))) empty)
      _ <- newRef CallbackDecls (the (SortedMap String (List CFType, CFType, Bool)) empty)
-     traverse_ (uncurry $ createCFunctions {additionalFFILangs}) defs
+     let comparisons = fromList $ mapMaybe (\(n, d) => map (\pair => (n, pair)) (comparisonBody d)) defs
+     traverse_ (uncurry $ createCFunctions {additionalFFILangs} comparisons) defs
      emitCallbackCode
      -- Wave 7, Item 5: warn when CFFun callbacks were collected but libffi is
      -- absent.  The generated idris2_make_cb_* stubs compile cleanly but call

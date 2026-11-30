@@ -172,7 +172,6 @@ Value *Main_main
     Value * var_17 = ((Value*)&idris2_constant_String_46);
     Value *primVar_47 = strAppend(var_16, var_17);
     idris2_removeReference(var_16);
-    idris2_removeReference(var_17);
     Value * var_18 = primVar_47;                             // Prelude.IO:99:22--99:34
     Value *closure_48 = (Value *)idris2_mkClosure((Value *(*)())Prelude_IO_prim__putStr, 2, 2);
                                                              // Prelude.IO:99:22--99:34
@@ -209,7 +208,6 @@ Value *Main_main_10
     Value * var_5 = ((Value*)&idris2_constant_String_46);
     Value *primVar_50 = strAppend(var_4, var_5);
     idris2_removeReference(var_4);
-    idris2_removeReference(var_5);
     Value * var_6 = primVar_50;                              // Prelude.IO:99:22--99:34
     Value *closure_51 = (Value *)idris2_mkClosure((Value *(*)())Prelude_IO_prim__putStr, 2, 2);
                                                              // Prelude.IO:99:22--99:34
