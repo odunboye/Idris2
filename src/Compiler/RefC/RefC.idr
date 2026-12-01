@@ -2043,24 +2043,25 @@ bits64FoldBranches
         Just (base, head, tail, step)
 bits64FoldBranches _ = Nothing
 
-bits64Fold : SortedMap Name (PrimType, String) -> Name -> List Int -> ANF
+bits64Fold : SortedMap Name (PrimType, String) -> SortedMap Name (PrimType, Nat)
+          -> Name -> List Int -> ANF
           -> Maybe (Int, Int, Int, ScalarPlan)
-bits64Fold comparisons self [a, b] (AConCase _ (ALocal list) alts Nothing) = do
+bits64Fold comparisons scalarWorkers self [a, b] (AConCase _ (ALocal list) alts Nothing) = do
     (acc, listFirst) <- if list == a then Just (b, True)
                       else if list == b then Just (a, False) else Nothing
     (base, head, tail, step) <- bits64FoldBranches alts
     if base /= acc then Nothing else do
         update <- bits64FoldUpdate self tail listFirst step
         let scalarVars = fromList [(acc, Number Bits64Type), (head, Number Bits64Type)]
-        plan <- scalarPlan comparisons empty self [] Bits64Type scalarVars update
+        plan <- scalarPlan comparisons scalarWorkers self [] Bits64Type scalarVars update
         -- Both inputs must have typed uses. The NIL branch alone does not
         -- prove the runtime representation of an accumulator or a head.
         if plan.rep == Number Bits64Type &&
-           scalarEvidence comparisons empty Bits64Type acc update &&
-           scalarEvidence comparisons empty Bits64Type head update
+           scalarEvidence comparisons scalarWorkers Bits64Type acc update &&
+           scalarEvidence comparisons scalarWorkers Bits64Type head update
             then Just (list, acc, head, plan)
             else Nothing
-bits64Fold _ _ _ _ = Nothing
+bits64Fold _ _ _ _ _ = Nothing
 
 -- The worker owns one list accumulator. It may return it unchanged or
 -- transfer it into one cons and loop with a checked scalar update.
@@ -2229,6 +2230,12 @@ repeatAppend comparisons self [count, piece, acc]
         else Nothing
 repeatAppend _ _ _ _ = Nothing
 
+scalarWorkerSignatures : List (Name, ANFDef) -> SortedMap Name (PrimType, String, ScalarPlan)
+                       -> SortedMap Name (PrimType, Nat)
+scalarWorkerSignatures defs plans = fromList $ mapMaybe (\(name, def) => case def of
+    MkAFun args _ => map (\(ty, _, _) => (name, (ty, length args))) (lookup name plans)
+    _ => Nothing) defs
+
 createCFunctions : {auto c : Ref Ctxt Defs}
                 -> {auto a : Ref ArgCounter Nat}
                 -> {auto _ : Ref ConstDef (SortedMap Constant ConstDef)}
@@ -2241,6 +2248,7 @@ createCFunctions : {auto c : Ref Ctxt Defs}
                 -> {default [] additionalFFILangs : List String}
                 -> {default False internalWorker : Bool}
                 -> SortedMap Name (PrimType, String, ScalarPlan)
+                -> SortedMap Name (PrimType, Nat)
                 -> SortedMap Name (PrimType, String)
                 -> SortedMap Name Bits64
                 -> SortedMap Name FusionConsumer
@@ -2248,7 +2256,7 @@ createCFunctions : {auto c : Ref Ctxt Defs}
                 -> Name
                 -> ANFDef
                 -> Core ()
-createCFunctions {internalWorker} scalarPlans comparisons producers consumers directReturns n (MkAFun args anf) = do
+createCFunctions {internalWorker} scalarPlans scalarWorkers comparisons producers consumers directReturns n (MkAFun args anf) = do
     let nargs = length args
     fullName <- getFullName n
     let linkage = if internalWorker then "static " else ""
@@ -2292,7 +2300,7 @@ createCFunctions {internalWorker} scalarPlans comparisons producers consumers di
             emit EmptyFC "return (Value*)idris2_mk\{cPrimType ty}(\{worker}(\{showSep ", " unboxedArgs}));"
             decreaseIndentation
             emit EmptyFC "}\n"
-        (_, Nothing) => case bits64Fold comparisons fullName args anf of
+        (_, Nothing) => case bits64Fold comparisons scalarWorkers fullName args anf of
             Just (list, acc, head, plan) => do
                 let worker = "__idris2_refc_list_" ++ cName fullName
                 let listVar = varName (ALocal list)
@@ -2405,17 +2413,17 @@ createCFunctions {internalWorker} scalarPlans comparisons producers consumers di
         pure ()
 
 
-createCFunctions scalarPlans comparisons producers consumers directReturns n (MkACon Nothing _ _) = do
+createCFunctions scalarPlans scalarWorkers comparisons producers consumers directReturns n (MkACon Nothing _ _) = do
   let n' = cName n
   update FunctionDefinitions $ \otherDefs => "char const idris2_constr_\{n'}[];" :: otherDefs
   emit EmptyFC "char const idris2_constr_\{n'}[] = \{cStringQuoted $ show n};"
   pure ()
 
-createCFunctions scalarPlans comparisons producers consumers directReturns n (MkACon tag arity nt) = do
+createCFunctions scalarPlans scalarWorkers comparisons producers consumers directReturns n (MkACon tag arity nt) = do
   emit EmptyFC $ ( "// \{show n} Constructor tag " ++ show tag ++ " arity " ++ show arity) -- Nothing to compile here
 
 
-createCFunctions scalarPlans comparisons producers consumers directReturns n (MkAForeign ccs fargs ret) = do
+createCFunctions scalarPlans scalarWorkers comparisons producers consumers directReturns n (MkAForeign ccs fargs ret) = do
   -- Collect CFStruct types for struct descriptor codegen (always).
   let allStructs = foldl (\m, ft => mergeWith const m (collectCFStructs ft))
                          empty (ret :: fargs)
@@ -2542,7 +2550,7 @@ createCFunctions scalarPlans comparisons producers consumers directReturns n (Mk
        in Just (var, args, result, hw)
     callbackArg _ = Nothing
 
-createCFunctions scalarPlans comparisons producers consumers directReturns n (MkAError exp) = throw $ InternalError "[refc] Error with expression: \{show exp}"
+createCFunctions scalarPlans scalarWorkers comparisons producers consumers directReturns n (MkAError exp) = throw $ InternalError "[refc] Error with expression: \{show exp}"
 -- not really total but this way this internal error does not contaminate everything else
 
 
@@ -2796,11 +2804,28 @@ binaryBits64Operator (MkAFun [a, b] (AOp _ Nothing op [ALocal x, ALocal y])) =
                   else Nothing
 binaryBits64Operator _ = Nothing
 
-binaryBits64Callback : SortedMap Name ANFDef -> ANFDef
-                     -> Maybe (FC -> AVar -> AVar -> ANF)
-binaryBits64Callback defs (MkAFun [] (AUnderApp _ target 2 [])) =
-    lookup target defs >>= binaryBits64Operator
-binaryBits64Callback _ def = binaryBits64Operator def
+-- Primitive callbacks can be interleaved with other such folds. A general
+-- scalar worker may recurse, so keep those folds on the independent path.
+FoldCallback : Type
+FoldCallback = (Bool, FC -> AVar -> AVar -> ANF)
+
+binaryBits64Callback : SortedMap Name ANFDef -> SortedMap Name (PrimType, Nat)
+                     -> Name -> ANFDef -> Maybe FoldCallback
+binaryBits64Callback defs scalarWorkers name def =
+    case def of
+        MkAFun [] (AUnderApp _ target 2 []) =>
+            case lookup target defs of
+                Just targetDef => callback target targetDef
+                Nothing => Nothing
+        _ => callback name def
+  where
+    callback : Name -> ANFDef -> Maybe FoldCallback
+    callback target targetDef =
+        case binaryBits64Operator targetDef of
+            Just op => Just (True, op)
+            Nothing => if lookup target scalarWorkers == Just (Bits64Type, 2)
+                then Just (False, \fc, acc, head => AAppName fc Nothing target [acc, head])
+                else Nothing
 
 -- Match the whole generic loop, including which argument supplies the
 -- callback, how it is applied, and which values feed the recursive call.
@@ -2831,7 +2856,7 @@ data KnownFoldWorkers : Type where
 rewriteKnownFoldCalls : {auto used : Ref KnownFoldWorkers (SortedMap Name ANFDef)}
     -> SortedSet String
     -> SortedMap Name (Name -> (FC -> AVar -> AVar -> ANF) -> ANFDef)
-    -> SortedMap Name (FC -> AVar -> AVar -> ANF)
+    -> SortedMap Name FoldCallback
     -> SortedMap Int Name -> ANF -> Core ANF
 rewriteKnownFoldCalls occupied folds callbacks known = go where
     rewriteDefault : Maybe ANF -> Core (Maybe ANF)
@@ -2855,9 +2880,11 @@ rewriteKnownFoldCalls occupied folds callbacks known = go where
             (Just buildWorker, Just factory) => do
                 case lookup factory callbacks of
                     Nothing => pure original
-                    Just op => do
+                    Just (primitive, op) => do
                         let callee = cName name
-                        let worker = MN ("__idris2_refc_known_fold_" ++ show (length callee) ++
+                        let stem = if primitive then "__idris2_refc_known_fold_"
+                                                 else "__idris2_refc_known_scalar_fold_"
+                        let worker = MN (stem ++ show (length callee) ++
                                          "_" ++ callee ++ "_" ++ cName factory) 0
                         if contains (cName worker) occupied then pure original else do
                             update KnownFoldWorkers (insert worker (buildWorker worker op))
@@ -2875,23 +2902,25 @@ rewriteKnownFoldCalls occupied folds callbacks known = go where
     rewriteDefault Nothing = pure Nothing
     rewriteDefault (Just body) = pure (Just !(go body))
 
-specializeKnownFolds : Bool -> List (Name, ANFDef)
+specializeKnownFolds : Bool -> SortedMap Name (PrimType, String) -> List (Name, ANFDef)
                     -> Core (List (Name, ANFDef), List (Name, ANFDef))
-specializeKnownFolds False defs = pure (defs, [])
-specializeKnownFolds True defs = do
+specializeKnownFolds False _ defs = pure (defs, [])
+specializeKnownFolds True comparisons defs = do
     let table = fromList defs
     let folds = fromList $ mapMaybe (\(n, d) => map (n,) (genericFoldBody n d)) defs
-    let callbacks = fromList $ mapMaybe (\(n, d) => map (n,) (binaryBits64Callback table d)) defs
-    if null (SortedMap.toList folds) || null (SortedMap.toList callbacks)
-        then pure (defs, [])
-        else do
-            let occupied = fromList (map (cName . fst) defs)
-            _ <- newRef KnownFoldWorkers empty
-            rewritten <- traverse (\(n, d) => case d of
-                MkAFun args body => pure (n, MkAFun args
-                    !(rewriteKnownFoldCalls occupied folds callbacks empty body))
-                _ => pure (n, d)) defs
-            pure (rewritten, SortedMap.toList !(get KnownFoldWorkers))
+    if null (SortedMap.toList folds) then pure (defs, []) else do
+        let scalarWorkers = scalarWorkerSignatures defs (scalarFunctionPlans comparisons defs)
+        let callbacks = fromList $ mapMaybe (\(n, d) => map (n,) (binaryBits64Callback table scalarWorkers n d)) defs
+        if null (SortedMap.toList callbacks)
+            then pure (defs, [])
+            else do
+                let occupied = fromList (map (cName . fst) defs)
+                _ <- newRef KnownFoldWorkers empty
+                rewritten <- traverse (\(n, d) => case d of
+                    MkAFun args body => pure (n, MkAFun args
+                        !(rewriteKnownFoldCalls occupied folds callbacks empty body))
+                    _ => pure (n, d)) defs
+                pure (rewritten, SortedMap.toList !(get KnownFoldWorkers))
 
 export
 generateCSourceFile : {auto c : Ref Ctxt Defs}
@@ -2910,27 +2939,28 @@ generateCSourceFile originalDefs outn =
      _ <- newRef StructDecls (the (SortedMap String (List (String, CFType))) empty)
      _ <- newRef CallbackDecls (the (SortedMap String (List CFType, CFType, Bool)) empty)
      let simplified = map (\(name, def) => (name, removeTemporaryConstructors def)) originalDefs
-     (knownDefs, foldWorkers) <- specializeKnownFolds withMain simplified
+     let comparisons = fromList $ mapMaybe (\(n, d) => map (\pair => (n, pair)) (comparisonBody d)) simplified
+     (knownDefs, foldWorkers) <- specializeKnownFolds withMain comparisons simplified
      (defs, fieldWorkers) <- specializeFieldFunctions withMain knownDefs
      let workers = fieldWorkers ++ foldWorkers
-     let comparisons = fromList $ mapMaybe (\(n, d) => map (\pair => (n, pair)) (comparisonBody d)) defs
      let producers = fromList $ mapMaybe (\(n, d) => map (\step => (n, step)) (progressionProducer comparisons n d)) defs
      scalarDefs <- traverse (\(n, d) => pure (!(getFullName n), d)) (defs ++ workers)
+     let scalarPlans = scalarFunctionPlans comparisons scalarDefs
+     let scalarWorkers = scalarWorkerSignatures scalarDefs scalarPlans
      let consumers = fromList $ mapMaybe (\(n, d) => case d of
              MkAFun args anf => do
-                 (list, acc, head, plan) <- bits64Fold comparisons n args anf
+                 (list, acc, head, plan) <- bits64Fold comparisons scalarWorkers n args anf
                  Just (n, (head' args == Just list, acc, head, plan.emitTo . Just))
              _ => Nothing) scalarDefs
-     let scalarPlans = scalarFunctionPlans comparisons scalarDefs
      let directReturns = fromList $ mapMaybe (\(n, d) => case d of
              MkAFun args body =>
                  if returnsValueDirectly body || isJust (lookup n scalarPlans) ||
                     isJust (lookup n consumers)
                     then Just (n, length args) else Nothing
              _ => Nothing) scalarDefs
-     traverse_ (uncurry $ createCFunctions {additionalFFILangs} scalarPlans comparisons producers consumers directReturns) defs
+     traverse_ (uncurry $ createCFunctions {additionalFFILangs} scalarPlans scalarWorkers comparisons producers consumers directReturns) defs
      traverse_ (uncurry $ createCFunctions {additionalFFILangs, internalWorker = True}
-                 scalarPlans comparisons producers consumers directReturns) workers
+                 scalarPlans scalarWorkers comparisons producers consumers directReturns) workers
      emitCallbackCode
      -- Wave 7, Item 5: warn when CFFun callbacks were collected but libffi is
      -- absent.  The generated idris2_make_cb_* stubs compile cleanly but call

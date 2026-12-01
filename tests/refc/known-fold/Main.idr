@@ -23,6 +23,14 @@ subtract : List Bits64 -> Bits64
 subtract xs = foldl (-) 17 xs
 
 %noinline
+mix : Bits64 -> Bits64 -> Bits64
+mix acc item = (acc + item) * 3
+
+%noinline
+foldMix : List Bits64 -> Bits64
+foldMix xs = foldl mix 0 xs + foldl mix 1 xs
+
+%noinline
 withCallback : (Bits64 -> Bits64 -> Bits64) -> List Bits64 -> Bits64
 withCallback callback xs = foldl callback 0 xs
 
@@ -34,4 +42,5 @@ main = do
   printLn (withRetained xs)
   printLn (dependentFold xs)
   printLn (subtract xs)
+  printLn (foldMix xs)
   printLn (withCallback (\acc, item => acc * cast first + item) xs)
