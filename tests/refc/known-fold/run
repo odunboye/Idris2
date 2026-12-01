@@ -3,7 +3,18 @@ set -e
 
 idris2_no_clean --cg refc -o known_fold Main.idr
 grep -q 'static uint64_t __idris2_refc_list___idris2_refc_known_fold_' build/exec/known_fold.c
-grep -q '= __idris2_refc_list_borrowed___idris2_refc_known_fold_' build/exec/known_fold.c
+function_body() {
+  awk -v name="$1" '
+    $0 == "Value *" name { definition = ++seen == 2 }
+    definition { print; if ($0 == "}") exit }
+  ' build/exec/known_fold.c
+}
+test "$(function_body Main_sumTwice | grep -c 'while (shared_fold_items_')" -eq 1
+function_body Main_withRetained | grep -q 'shared_fold_items_.* = node->args'
+function_body Main_dependentFold | grep -q '__idris2_refc_list_borrowed___idris2_refc_known_fold_'
+if function_body Main_dependentFold | grep -q 'shared_fold_items_'; then
+  exit 1
+fi
 grep -q 'idris2_mkClosure.*Prelude_Types_foldl' build/exec/known_fold.c
 $VALGRIND ./build/exec/known_fold 2 3 4
 $VALGRIND ./build/exec/known_fold 18446744073709551615 1 2

@@ -677,6 +677,31 @@ fusionCall env list value body = do
             then Just (count, seed, initial, step, acc, head, emitUpdate)
             else Nothing
 
+-- A known-callback fold is pure scalar arithmetic. Only accept a
+-- literal initializer or an already evaluated local, so interleaving
+-- updates cannot reorder effects or introduce a dependency between folds.
+sharedFoldValue : Env -> ANF -> Maybe (AVar, Either Bits64 AVar, FusionConsumer)
+sharedFoldValue env (AAppName _ Nothing name [init, list]) = do
+    MN _ _ <- Just name | _ => Nothing
+    if not (isPrefixOf "__idris2_refc_known_fold_" (cName name))
+       then Nothing else do
+        plan@(False, _, _, _) <- lookup name env.fusionConsumers | _ => Nothing
+        if init == ANull || list == ANull then Nothing else Just (list, Right init, plan)
+sharedFoldValue env (ALet _ local (APrimVal _ (B64 literal)) body) = do
+    (list, Right init, plan) <- sharedFoldValue env body | _ => Nothing
+    if init == ALocal local then Just (list, Left literal, plan) else Nothing
+sharedFoldValue _ _ = Nothing
+
+sharedFoldPair : Env -> Int -> ANF -> ANF
+    -> Maybe (AVar, Either Bits64 AVar, FusionConsumer, Int, Either Bits64 AVar, FusionConsumer, ANF)
+sharedFoldPair env first value (ALet _ second other body) = do
+    (list, start1, left) <- sharedFoldValue env value
+    (otherList, start2, right) <- sharedFoldValue env other
+    if list /= otherList || start2 == Right (ALocal first)
+        then Nothing
+        else Just (list, start1, left, second, start2, right, body)
+sharedFoldPair _ _ _ _ = Nothing
+
 mutual
     concaseBody : {auto a : Ref ArgCounter Nat}
                  -> {auto e : Ref EnvTracker Env}
@@ -708,6 +733,18 @@ mutual
                -> {auto _ : Ref ConstDef (SortedMap Constant ConstDef)}
                -> Env -> FC -> Int -> ANF -> ANF -> TailPositionStatus -> Core String
     ordinaryLet env fc var value body tailPosition =
+        case sharedFoldPair env var value body of
+            Just (list, start1, left, second, start2, right, rest) =>
+                sharedFoldLet env fc var list start1 left second start2 right rest tailPosition
+            Nothing => ordinaryFusionLet env fc var value body tailPosition
+
+    ordinaryFusionLet : {auto a : Ref ArgCounter Nat}
+               -> {auto oft : Ref OutfileText Output}
+               -> {auto il : Ref IndentLevel Nat}
+               -> {auto e : Ref EnvTracker Env}
+               -> {auto _ : Ref ConstDef (SortedMap Constant ConstDef)}
+               -> Env -> FC -> Int -> ANF -> ANF -> TailPositionStatus -> Core String
+    ordinaryFusionLet env fc var value body tailPosition =
         case fusionCall env var value body of
             Just (count, seed, initial, step, acc, head, emitUpdate) => do
                 k <- getNextCounter
@@ -736,6 +773,58 @@ mutual
                 emit fc "}"
                 pure "idris2_mkBits64(\{result})"
             Nothing => ordinaryBoxedLet env fc var value body tailPosition
+
+    sharedFoldLet : {auto a : Ref ArgCounter Nat}
+        -> {auto oft : Ref OutfileText Output}
+        -> {auto il : Ref IndentLevel Nat}
+        -> {auto e : Ref EnvTracker Env}
+        -> {auto _ : Ref ConstDef (SortedMap Constant ConstDef)}
+        -> Env -> FC -> Int -> AVar -> Either Bits64 AVar -> FusionConsumer
+        -> Int -> Either Bits64 AVar -> FusionConsumer -> ANF -> TailPositionStatus -> Core String
+    sharedFoldLet env fc first list start1 left second start2 right rest position = do
+        k <- getNextCounter
+        let items = "shared_fold_items_" ++ k
+        let leftAcc = "shared_fold_left_" ++ k
+        let rightAcc = "shared_fold_right_" ++ k
+        let headValue = "shared_fold_head_" ++ k
+        let needed = freeVariables rest
+        let retained = intersection env.owned needed
+        let takeList = contains list env.owned && not (contains list needed)
+        let seeds = fromList (either (const []) pure start1 ++ either (const []) pure start2)
+        let release = difference (difference (intersection env.owned seeds) retained) env.immortalLocals
+        let initial : Either Bits64 AVar -> String
+            initial (Left n) = "UINT64_C(\{show n})"
+            initial (Right v) = "idris2_vp_to_Bits64(\{varName v})"
+        emit fc "Value *\{items} = \{varName list};"
+        emit fc "uint64_t \{leftAcc} = \{initial start1};"
+        emit fc "uint64_t \{rightAcc} = \{initial start2};"
+        removeVars (map varName $ Prelude.toList release)
+        emit fc "while (\{items}) {"
+        increaseIndentation
+        emit fc "idris2_safepoint_poll();"
+        emit fc "Value_Constructor *node = (Value_Constructor *)\{items};"
+        emit fc "uint64_t \{headValue} = idris2_listHeadBits64(node);"
+        emit fc $ items ++ " = " ++ (if takeList then "idris2_consumeListTail(node);" else "node->args[1];")
+        let emitStep : String -> FusionConsumer -> Core ()
+            emitStep accum (_, acc, head, update) = do
+                emit fc "{"
+                increaseIndentation
+                emit fc "uint64_t \{varName (ALocal acc)} = \{accum};"
+                emit fc "uint64_t \{varName (ALocal head)} = \{headValue};"
+                traverse_ (emit fc) (update accum)
+                decreaseIndentation
+                emit fc "}"
+        emitStep leftAcc left
+        emitStep rightAcc right
+        decreaseIndentation
+        emit fc "}"
+        let results = filter (\(i, _) => contains (ALocal i) needed)
+                             [(first, leftAcc), (second, rightAcc)]
+        traverse_ (\(i, acc) => emit fc "Value *\{varName (ALocal i)} = idris2_mkBits64(\{acc});") results
+        let boxed = fromList (map (ALocal . fst) results)
+        put EnvTracker ({owned := union retained boxed,
+                         bits64Locals $= union boxed} env)
+        cStatementsFromANF rest position
 
     ordinaryBoxedLet : {auto a : Ref ArgCounter Nat}
                     -> {auto oft : Ref OutfileText Output}
@@ -2667,11 +2756,8 @@ specializeFieldFunctions True defs = do
 
 -- Verify the closure factory and callback body before specializing a fold.
 -- A known first-order operator cannot inspect or capture the input list.
-binaryBits64Callback : SortedMap Name ANFDef -> ANFDef
-                     -> Maybe (FC -> AVar -> AVar -> ANF)
-binaryBits64Callback defs (MkAFun [] (AUnderApp _ target 2 [])) = do
-    MkAFun [a, b] (AOp _ Nothing op [ALocal x, ALocal y]) <- lookup target defs
-      | _ => Nothing
+binaryBits64Operator : ANFDef -> Maybe (FC -> AVar -> AVar -> ANF)
+binaryBits64Operator (MkAFun [a, b] (AOp _ Nothing op [ALocal x, ALocal y])) =
     if map fst (scalarArithmetic op) /= Just Bits64Type
         then Nothing
         else if a == x && b == y
@@ -2679,7 +2765,13 @@ binaryBits64Callback defs (MkAFun [] (AUnderApp _ target 2 [])) = do
              else if a == y && b == x
                   then Just (\fc, acc, head => AOp fc Nothing op [head, acc])
                   else Nothing
-binaryBits64Callback _ _ = Nothing
+binaryBits64Operator _ = Nothing
+
+binaryBits64Callback : SortedMap Name ANFDef -> ANFDef
+                     -> Maybe (FC -> AVar -> AVar -> ANF)
+binaryBits64Callback defs (MkAFun [] (AUnderApp _ target 2 [])) =
+    lookup target defs >>= binaryBits64Operator
+binaryBits64Callback _ def = binaryBits64Operator def
 
 -- Match the whole generic loop, including which argument supplies the
 -- callback, how it is applied, and which values feed the recursive call.
@@ -2716,13 +2808,19 @@ rewriteKnownFoldCalls occupied folds callbacks known = go where
     rewriteDefault : Maybe ANF -> Core (Maybe ANF)
     go : ANF -> Core ANF
     go (ALet fc local value body) =
-        let known' = case value of
-                AAppName _ Nothing factory [] =>
-                    if isJust (lookup factory callbacks)
-                        then insert local factory known else known
-                _ => known in
-        pure (ALet fc local !(go value)
-                !(rewriteKnownFoldCalls occupied folds callbacks known' body))
+        let reference = case value of
+                AAppName _ Nothing factory [] => Just factory
+                AUnderApp _ target 2 [] => Just target
+                _ => Nothing
+            known' = case reference of
+                Just target => if isJust (lookup target callbacks)
+                    then insert local target known else known
+                Nothing => known in
+        do body' <- rewriteKnownFoldCalls occupied folds callbacks known' body
+           let factory = isJust (lookup local known')
+           if factory && not (contains (ALocal local) (freeVariables body'))
+              then pure body'
+              else pure (ALet fc local !(go value) body')
     go original@(AAppName fc Nothing name [ALocal callback, acc, list]) = do
         case (lookup name folds, lookup callback known) of
             (Just buildWorker, Just factory) => do
