@@ -33,6 +33,7 @@
 
 #define CLOSURE_TAG 15
 #define CONSTRUCTOR_TAG 17
+#define INLINE_BITS64_CONS_TAG 18
 
 #define IOREF_TAG 20
 #define ARRAY_TAG 21

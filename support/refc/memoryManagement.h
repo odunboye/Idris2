@@ -64,9 +64,12 @@ Value *idris2_mkBits32_Boxed(uint32_t i);
 /* A distinct symbol catches an archive/header mismatch at ordinary Bits64
  * creation sites. Every object sharing RefC values must use the same ABI. */
 #if IDRIS2_REFC_HAS_PACKED_BITS64
-#define idris2_mkBits64 idris2_mkBits64_packed_abi
+#define idris2_mkBits64 idris2_mkBits64_packed_abi_v2
 #endif
 Value *idris2_mkBits64(uint64_t i);
+
+
+
 Value *idris2_mkInt32_Boxed(int32_t i);
 Value *idris2_mkInt64(int64_t i);
 
@@ -115,3 +118,51 @@ void idris2_cc_remove_if_buffered(Value *v);
  * finalizer invoked via collectWhite).  No-op when IDRIS2_NO_THREADS. */
 void idris2_cc_lock(void);
 void idris2_cc_unlock(void);
+
+/* Only the packed ABI can store a full Bits64 in a constructor pointer slot.
+ * The immutable tag distinguishes a scalar slot from an owned Value edge. */
+static inline int idris2_hasInlineListHead(const Value *node) {
+#if IDRIS2_REFC_HAS_PACKED_BITS64
+  return node->header.tag == INLINE_BITS64_CONS_TAG;
+#else
+  (void)node;
+  return 0;
+#endif
+}
+
+#if IDRIS2_REFC_HAS_PACKED_BITS64
+/* Force a link-time mismatch when code can create an inline node but the
+ * archive has only the older tag-only packed ABI. */
+#define idris2_newBits64Cons idris2_newBits64Cons_packed_abi_v2
+Value *idris2_newBits64Cons(Value *head, Value *tail, int tag);
+#else
+static inline Value *idris2_newBits64Cons(Value *head, Value *tail, int tag) {
+  Value_Constructor *node = idris2_newConstructor(2, tag);
+  node->args[0] = head;
+  node->args[1] = tail;
+  return (Value *)node;
+}
+#endif
+
+/* An inline head is newly owned. A conventional head is borrowed until
+ * retained or transferred from a reused constructor shell. */
+static inline Value *idris2_listHead(const Value *value, int used) {
+  const Value_Constructor *node = (const Value_Constructor *)value;
+#if IDRIS2_REFC_HAS_PACKED_BITS64
+  if (idris2_hasInlineListHead(value)) {
+    if (!used)
+      return NULL;
+    uint64_t payload;
+    memcpy(&payload, &node->args[0], sizeof payload);
+    return idris2_mkBits64(payload);
+  }
+#else
+  (void)used;
+#endif
+  return node->args[0];
+}
+
+static inline void idris2_retainListHead(const Value *node, Value *head) {
+  if (!idris2_hasInlineListHead(node))
+    idris2_newReference(head);
+}

@@ -5,6 +5,7 @@ root=$(cd ../../.. && pwd)
 runtime=${REFC_VALIDATION_RUNTIME:-"$root/support/refc"}
 support=${IDRIS2_REFC_SUPPORT_LIB:-"$root/support/c/libidris2_support.a"}
 idris2_no_clean --cg refc -o packed_bits64 Main.idr
+grep -q idris2_newBits64Cons build/exec/packed_bits64.c
 $VALGRIND ./build/exec/packed_bits64 1 4294967297 4611686018427387903 \
   4611686018427387904 18446744073709551615
 ${CC:-cc} ${CPPFLAGS:-} ${CFLAGS:-} -I"$root/support/refc" -I"$root/support/c" \

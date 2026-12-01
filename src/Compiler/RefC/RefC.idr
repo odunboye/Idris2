@@ -235,6 +235,7 @@ record Env where
   letBodyUses : SortedMap Int (SortedSet AVar)
   immortalLocals : SortedSet AVar
   primitiveComparisons : SortedMap Name (PrimType, String)
+  bits64Locals : SortedSet AVar
 
 -- Each ANF let binder has a distinct local number within a function.
 -- Save its continuation's free variables while walking bottom-up, so
@@ -560,6 +561,27 @@ dropUnusedOwnedVars owned usedVars =
     let shouldDrop = difference owned actualOwned in
     (varName <$> Prelude.toList shouldDrop, actualOwned)
 
+-- Evidence that an erased ANF local contains a Bits64, independent
+-- of the List constructor's erased element-type argument.
+isBits64Value : SortedSet AVar -> ANF -> Bool
+isBits64Value known (AV _ var) = contains var known
+isBits64Value _ (APrimVal _ (B64 _)) = True
+isBits64Value known (ALet _ i value body) =
+    isBits64Value (if isBits64Value known value then insert (ALocal i) known else known) body
+isBits64Value _ (AOp _ _ (Add Bits64Type) _) = True
+isBits64Value _ (AOp _ _ (Sub Bits64Type) _) = True
+isBits64Value _ (AOp _ _ (Mul Bits64Type) _) = True
+isBits64Value _ (AOp _ _ (Div Bits64Type) _) = True
+isBits64Value _ (AOp _ _ (Mod Bits64Type) _) = True
+isBits64Value _ (AOp _ _ (Neg Bits64Type) _) = True
+isBits64Value _ (AOp _ _ (BAnd Bits64Type) _) = True
+isBits64Value _ (AOp _ _ (BOr Bits64Type) _) = True
+isBits64Value _ (AOp _ _ (BXOr Bits64Type) _) = True
+isBits64Value _ (AOp _ _ (ShiftL Bits64Type) _) = True
+isBits64Value _ (AOp _ _ (ShiftR Bits64Type) _) = True
+isBits64Value _ (AOp _ _ (Cast _ Bits64Type) _) = True
+isBits64Value _ _ = False
+
 -- if the constructor is unique use it, otherwise add it to should drop vars and create null constructor
 addReuseConstructor : {auto a : Ref ArgCounter Nat}
                     -> {auto oft : Ref OutfileText Output}
@@ -567,12 +589,13 @@ addReuseConstructor : {auto a : Ref ArgCounter Nat}
                     -> ReuseMap
                     -> String
                     -> Name
+                    -> Maybe String
                     -> List String
                     -> SortedSet Name
                     -> List String
                     -> SortedMap Name String
                     -> Core (List String, SortedMap Name String)
-addReuseConstructor reuseMap sc conName conArgs consts shouldDrop actualReuseConsts =
+addReuseConstructor reuseMap sc conName headFieldName conArgs consts shouldDrop actualReuseConsts =
     -- to avoid conflicts, we check that there is no constructor with the same name in reuse map
     -- we also check that the constructor will be used later and that the variable will be deleted
     if (isNothing $ SortedMap.lookup conName reuseMap)
@@ -581,7 +604,10 @@ addReuseConstructor reuseMap sc conName conArgs consts shouldDrop actualReuseCon
         let constr = "constructor_" ++ !(getNextCounter)
         emit EmptyFC $ "Value_Constructor* " ++ constr ++ " = NULL;"
         -- If the constructor variable is unique (has 1 reference), then assign it for reuse
-        emit EmptyFC $ "if (idris2_isUnique(" ++ sc ++ ")) {"
+        let reusable : String = case headFieldName of
+                Just _ => "!idris2_hasInlineListHead(\{sc}) && "
+                Nothing => ""
+        emit EmptyFC $ "if (\{reusable}idris2_isUnique(\{sc})) {"
         increaseIndentation
         emit EmptyFC $ constr ++ " = (Value_Constructor*)" ++ sc ++ ";"
         -- Fields have been extracted into owned locals. Detach all edges
@@ -595,14 +621,20 @@ addReuseConstructor reuseMap sc conName conArgs consts shouldDrop actualReuseCon
         emit EmptyFC "else {"
         increaseIndentation
         -- remove dup and remove if they are executed for the same argument
-        dupVars (conArgs \\ shouldDrop)
+        retainFields (conArgs \\ shouldDrop)
         removeVars [sc]
         decreaseIndentation
         emit EmptyFC "}"
         pure (shouldDrop \\ (sc :: conArgs), insert conName constr actualReuseConsts)
     else do
-        dupVars $ conArgs \\ shouldDrop
+        retainFields $ conArgs \\ shouldDrop
         pure (shouldDrop \\ conArgs, actualReuseConsts)
+  where
+    retainFields : List String -> Core ()
+    retainFields = traverse_ $ \field =>
+        if Just field == headFieldName
+            then emit EmptyFC "idris2_retainListHead(\{sc}, \{field});"
+            else dupVars [field]
 
 mutual
     concaseBody : {auto a : Ref ArgCounter Nat}
@@ -648,7 +680,10 @@ mutual
         unless (contains (ALocal var) usedVars || immortalLiteral value) $
             emit fc $ "idris2_removeReference(var_\{show var});"
         let known = if immortalLiteral value then insert (ALocal var) env.immortalLocals else env.immortalLocals
-        put EnvTracker ({ owned := owned', reuseMap $= (`differenceMap` usedCons), immortalLocals := known } env)
+        let bits = if isBits64Value env.bits64Locals value
+                       then insert (ALocal var) env.bits64Locals else env.bits64Locals
+        put EnvTracker ({ owned := owned', reuseMap $= (`differenceMap` usedCons),
+                          immortalLocals := known, bits64Locals := bits } env)
         cStatementsFromANF body tailPosition
 
     boxedNamedCall : {auto a : Ref ArgCounter Nat}
@@ -678,6 +713,44 @@ mutual
                     env <- get EnvTracker
                     let args' = avarsToC env args
                     pure "idris2_trampoline(\{cName n}(\{concat $ intersperse ", " args'}))"
+
+    boxedConstructor : {auto a : Ref ArgCounter Nat}
+                    -> {auto oft : Ref OutfileText Output}
+                    -> {auto il : Ref IndentLevel Nat}
+                    -> {auto e : Ref EnvTracker Env}
+                    -> FC -> Name -> ConInfo -> Maybe Int -> List AVar -> Core String
+    boxedConstructor fc n coninfo tag args = do
+        if coninfo == NIL || coninfo == NOTHING || coninfo == ZERO || coninfo == UNIT
+            then do
+                -- Erased constructors have no payload storage. Drop their
+                -- last-owned computed arguments instead of leaking type
+                -- representations that would normally transfer to fields.
+                env <- get EnvTracker
+                let ignored = intersection env.owned (fromList args)
+                removeVars (map varName $ Prelude.toList ignored)
+                pure "(NULL /* \{show n} */)"
+            else do
+                env <- get EnvTracker
+                let createNewConstructor = " = idris2_newConstructor("
+                                 ++ (show (length args))
+                                 ++ ", "  ++ maybe "-1" show tag  ++ ");"
+
+                emit fc " // constructor \{show n}"
+                constr <- case SortedMap.lookup n env.reuseMap of
+                    Just constr => do
+                        emit fc "if (! \{constr}) {"
+                        increaseIndentation
+                        emit fc $ constr ++ createNewConstructor
+                        decreaseIndentation
+                        emit fc "}"
+                        pure constr
+                    Nothing => do
+                        let constr = "constructor_\{!(getNextCounter)}"
+                        emit fc $ "Value_Constructor* " ++ constr ++ createNewConstructor
+                        when (Nothing == tag) $ emit fc "\{constr}->name = idris2_constr_\{cName n};"
+                        pure constr
+                fillArgs env "\{constr}->args" args 0
+                pure "(Value*)\{constr}"
 
     cStatementsFromANF : {auto a : Ref ArgCounter Nat}
                       -> {auto oft : Ref OutfileText Output}
@@ -728,38 +801,19 @@ mutual
                     Nothing => ordinaryLet env fc var value body tailPosition
             _ => ordinaryLet env fc var value body tailPosition
 
-    cStatementsFromANF (ACon fc n coninfo tag args) _ = do
-        if coninfo == NIL || coninfo == NOTHING || coninfo == ZERO || coninfo == UNIT
+    cStatementsFromANF (ACon fc n CONS tag [head, tail]) _ = do
+        env <- get EnvTracker
+        if contains head env.bits64Locals && isNothing (lookup n env.reuseMap)
             then do
-                -- Erased constructors have no payload storage. Drop their
-                -- last-owned computed arguments instead of leaking type
-                -- representations that would normally transfer to fields.
-                env <- get EnvTracker
-                let ignored = intersection env.owned (fromList args)
-                removeVars (map varName $ Prelude.toList ignored)
-                pure "(NULL /* \{show n} */)"
-            else do
-                env <- get EnvTracker
-                let createNewConstructor = " = idris2_newConstructor("
-                                 ++ (show (length args))
-                                 ++ ", "  ++ maybe "-1" show tag  ++ ");"
-
-                emit fc " // constructor \{show n}"
-                constr <- case SortedMap.lookup n env.reuseMap of
-                    Just constr => do
-                        emit fc "if (! \{constr}) {"
-                        increaseIndentation
-                        emit fc $ constr ++ createNewConstructor
-                        decreaseIndentation
-                        emit fc "}"
-                        pure constr
-                    Nothing => do
-                        let constr = "constructor_\{!(getNextCounter)}"
-                        emit fc $ "Value_Constructor* " ++ constr ++ createNewConstructor
-                        when (Nothing == tag) $ emit fc "\{constr}->name = idris2_constr_\{cName n};"
-                        pure constr
-                fillArgs env "\{constr}->args" args 0
-                pure "(Value*)\{constr}"
+                let node = "constructor_\{!(getNextCounter)}"
+                case avarsToC env [head, tail] of
+                    [h, t] => do
+                        emit fc "Value *\{node} = idris2_newBits64Cons(\{h}, \{t}, \{maybe "-1" show tag});"
+                        pure node
+                    _ => throw $ InternalError "[refc] invalid Bits64 cons arguments"
+            else boxedConstructor fc n CONS tag [head, tail]
+    cStatementsFromANF (ACon fc n coninfo tag args) _ =
+        boxedConstructor fc n coninfo tag args
 
     cStatementsFromANF (AOp fc _ op args) _ = do
         let resultVar = "primVar_" ++ !(getNextCounter)
@@ -846,10 +900,17 @@ mutual
             let usedCons = usedConstructors body
             let (dropReuseCons, actualReuseMap) = dropUnusedReuseCons env.reuseMap usedCons
             increaseIndentation
+            let headField = if coninfo == CONS then map varName (head' conArgs) else Nothing
             _ <- foldlC (\k, arg => do
-                emit emptyFC "Value *var_\{show arg} = ((Value_Constructor*)\{sc'})->args[\{show k}];"
+                let field = varName (ALocal arg)
+                if Just field == headField
+                    then do
+                        let used = if contains (ALocal arg) actualOwned then "1" else "0"
+                        emit emptyFC "Value *\{field} = idris2_listHead(\{sc'}, \{used});"
+                    else emit emptyFC "Value *\{field} = ((Value_Constructor*)\{sc'})->args[\{show k}];"
                 pure (S k) ) 0 args
-            (shouldDrop, actualReuseMap) <- addReuseConstructor env.reuseMap sc' name (varName <$> conArgs) usedCons shouldDrop actualReuseMap
+            (shouldDrop, actualReuseMap) <- addReuseConstructor env.reuseMap sc' name headField
+                (varName <$> conArgs) usedCons shouldDrop actualReuseMap
             removeVars shouldDrop
             removeReuseConstructors dropReuseCons
             put EnvTracker ({owned := actualOwned, reuseMap := actualReuseMap} env)
@@ -1739,6 +1800,15 @@ scalarEvidence comparisons ty param (AConstCase _ sc alts def) =
     any (scalarEvidence comparisons ty param) def
 scalarEvidence _ _ _ _ = False
 
+-- Top-level binders retain their source types in the context. Only use
+-- their positional evidence when the declared and generated arities agree.
+declaredBits64Args : Term vars -> List Bool
+declaredBits64Args (Bind _ _ (Pi _ rig _ ty) scope) =
+    (case ty of
+        PrimVal _ (PrT Bits64Type) => not (isErased rig)
+        _ => False) :: declaredBits64Args scope
+declaredBits64Args _ = []
+
 createCFunctions : {auto c : Ref Ctxt Defs}
                 -> {auto a : Ref ArgCounter Nat}
                 -> {auto _ : Ref ConstDef (SortedMap Constant ConstDef)}
@@ -1821,7 +1891,14 @@ createCFunctions comparisons n (MkAFun args anf) = do
              pure $ i + 1) 0 args
           pure ()
         removeVars (varName <$> Prelude.toList shouldDrop)
-        _ <- newRef EnvTracker (MkEnv bodyFreeVars empty letUses empty comparisons)
+        source <- lookupCtxtExact fullName (gamma !(get Ctxt))
+        let declared = maybe [] (\def => declaredBits64Args def.type) source
+        let matching = if length declared == nargs
+              then map fst (filter snd (zip args declared))
+              else []
+        let inferred = filter (\i => scalarEvidence comparisons Bits64Type i anf) args
+        let bits = fromList (map ALocal (matching ++ inferred))
+        _ <- newRef EnvTracker (MkEnv bodyFreeVars empty letUses empty comparisons bits)
         result <- cStatementsFromANF anf position
         case constructorTail of
             True => do

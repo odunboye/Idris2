@@ -4,6 +4,13 @@ The opt-in packed profile stores unsigned values up to `2^62 - 1` in a
 tagged machine word on 64-bit targets. Larger values keep their full width in
 a heap box. On 32-bit targets the profile uses the boxed representation.
 
+The compiler also selects an inline list node when it can prove that a
+constructor's head is a `Bits64`. The node stores all 64 bits directly, even
+when the value would need a heap box on its own. Ordinary list pattern
+matching can read both node layouts, so a list can pass through polymorphic
+Idris code without a layout conversion. A consumer materializes a separate
+`Bits64` value only when it uses the head.
+
 Build the separate archive from the repository root.
 
 ```sh
@@ -23,7 +30,14 @@ incremental build objects, and C FFI shims, with the same flag. The native C
 FFI representation of an unboxed `uint64_t` argument remains unchanged.
 RefC FFI code that handles `Value *` should use `idris2_vp_to_Bits64` and
 `idris2_mkBits64`. The packed archive uses a distinct constructor symbol
-that catches many mismatched builds at link time.
+that catches many mismatched builds at link time. Rebuild objects from the
+previous tag-only packed profile to use inline list nodes. C code that handles
+lists of unknown representation must use the list head accessor rather than
+reading the first constructor slot as a pointer. For a nonempty list, use
+`idris2_listHead(node, 1)` followed by `idris2_retainListHead(node, head)`
+while you still own a reference to the node. The resulting owned head can
+outlive the node and must be released with `idris2_removeReference`. The
+tail remains a conventional constructor edge.
 
 Use the regression runner to build and test a matching runtime and generated
 objects.

@@ -87,6 +87,18 @@ Value_Constructor *idris2_newConstructor(int total, int tag) {
   return retVal;
 }
 
+#if IDRIS2_REFC_HAS_PACKED_BITS64
+Value *idris2_newBits64Cons(Value *head, Value *tail, int tag) {
+  uint64_t payload = idris2_vp_to_Bits64(head);
+  idris2_removeReference(head);
+  Value_Constructor *node = idris2_newConstructor(2, tag);
+  node->header.tag = INLINE_BITS64_CONS_TAG;
+  memcpy(&node->args[0], &payload, sizeof payload);
+  node->args[1] = tail;
+  return (Value *)node;
+}
+#endif
+
 Value_Closure *idris2_mkClosure(ClosureFun f, uint8_t arity, uint8_t filled) {
   Value_Closure *retVal = (Value_Closure *)idris2_newValue(
       sizeof(Value_Closure) + sizeof(Value *) * filled);
@@ -418,6 +430,7 @@ static void cc_roots_push(Value *v) {
 static bool cc_can_be_root(Value *v) {
   switch (v->header.tag) {
   case CLOSURE_TAG:
+  case INLINE_BITS64_CONS_TAG:
   case CONSTRUCTOR_TAG:
   case IOREF_TAG:
   case ARRAY_TAG:
@@ -469,9 +482,10 @@ static void markGrey(Value *v) {
     }
     break;
   }
+  case INLINE_BITS64_CONS_TAG:
   case CONSTRUCTOR_TAG: {
     Value_Constructor *co = (Value_Constructor *)v;
-    for (int i = 0; i < co->total; i++) {
+    for (int i = idris2_hasInlineListHead(v); i < co->total; i++) {
       Value *c = co->args[i];
       if (!c || idris2_vp_is_unboxed(c))
         continue;
@@ -539,9 +553,10 @@ static void scanBlack(Value *v) {
     }
     break;
   }
+  case INLINE_BITS64_CONS_TAG:
   case CONSTRUCTOR_TAG: {
     Value_Constructor *co = (Value_Constructor *)v;
-    for (int i = 0; i < co->total; i++) {
+    for (int i = idris2_hasInlineListHead(v); i < co->total; i++) {
       Value *c = co->args[i];
       if (!c || idris2_vp_is_unboxed(c))
         continue;
@@ -610,9 +625,10 @@ static void scan(Value *v) {
         scan(cl->args[i]);
       break;
     }
+    case INLINE_BITS64_CONS_TAG:
     case CONSTRUCTOR_TAG: {
       Value_Constructor *co = (Value_Constructor *)v;
-      for (int i = 0; i < co->total; i++)
+      for (int i = idris2_hasInlineListHead(v); i < co->total; i++)
         scan(co->args[i]);
       break;
     }
@@ -721,9 +737,10 @@ static void collectWhite(Value *v, WhiteList *white) {
       collectWhite(cl->args[i], white);
     break;
   }
+  case INLINE_BITS64_CONS_TAG:
   case CONSTRUCTOR_TAG: {
     Value_Constructor *co = (Value_Constructor *)v;
-    for (int i = 0; i < co->total; i++)
+    for (int i = idris2_hasInlineListHead(v); i < co->total; i++)
       collectWhite(co->args[i], white);
     break;
   }
@@ -912,7 +929,7 @@ void idris2_collectCycles(void) {
 static void releaseConstructorTail(Value_Constructor *constr) {
   for (;;) {
     int last = constr->total - 1;
-    for (int i = 0; i < last; i++)
+    for (int i = idris2_hasInlineListHead((Value *)constr); i < last; i++)
       idris2_removeReference(constr->args[i]);
     if (last < 0) {
       IDRIS2_FREE(constr);
@@ -921,7 +938,8 @@ static void releaseConstructorTail(Value_Constructor *constr) {
 
     Value *tail = constr->args[last];
     if (!tail || idris2_vp_is_unboxed(tail) ||
-        tail->header.tag != CONSTRUCTOR_TAG) {
+        (tail->header.tag != CONSTRUCTOR_TAG &&
+         tail->header.tag != INLINE_BITS64_CONS_TAG)) {
       idris2_removeReference(tail);
       IDRIS2_FREE(constr);
       return;
@@ -1105,6 +1123,7 @@ void idris2_removeReference(Value *elem) {
       break;
     }
 
+    case INLINE_BITS64_CONS_TAG:
     case CONSTRUCTOR_TAG:
       releaseConstructorTail((Value_Constructor *)elem);
       goto children_released;

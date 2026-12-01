@@ -22,6 +22,18 @@ int main(void) {
     assert(idris2_vp_to_Bits64(shared) == n);
     idris2_removeReference(shared);
   }
+  Value *node = idris2_newBits64Cons(idris2_mkBits64(UINT64_MAX), NULL, 1);
+  assert(!!idris2_hasInlineListHead(node) == IDRIS2_REFC_HAS_PACKED_BITS64);
+  Value *head = idris2_listHead(node, 1);
+  idris2_retainListHead(node, head);
+  assert(idris2_vp_to_Bits64(head) == UINT64_MAX);
+  idris2_removeReference(head);
+
+  /* A C-created cycle deliberately exercises trial deletion. The collector
+   * must walk the tail edge without interpreting the scalar as a pointer. */
+  ((Value_Constructor *)node)->args[1] = idris2_newReference(node);
+  idris2_removeReference(node);
+  idris2_collectCycles();
   idris2_safepoint_unregister_mutator();
   puts("Bits64 ownership and representation: OK");
   return 0;

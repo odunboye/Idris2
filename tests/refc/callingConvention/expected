@@ -30,9 +30,9 @@ Value *Main_last
         if (NULL == var_0 /* _builtin.NIL [nil] */) {
             tmp_70 = var_1;
         } else if (NULL != var_0 /* _builtin.CONS [cons] */) {
-            Value *var_2 = ((Value_Constructor*)var_0)->args[0];
+            Value *var_2 = idris2_listHead(var_0, 1);
             Value *var_3 = ((Value_Constructor*)var_0)->args[1];
-            idris2_newReference(var_2);
+            idris2_retainListHead(var_0, var_2);
             idris2_newReference(var_3);
             idris2_removeReference(var_0);
             idris2_removeReference(var_1);

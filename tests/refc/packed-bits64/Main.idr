@@ -12,6 +12,11 @@ classify 4611686018427387904 = "first boxed"
 classify 18446744073709551615 = "maximum"
 classify _ = "other"
 
+singleton : Bits64 -> List Bits64
+singleton value = [value]
+
+-- Exercise polymorphic list consumers on a node built by a monomorphic
+-- producer. The input comes from argv so elaboration cannot fold the value.
 main : IO ()
 main = do
   raw <- getArgs
@@ -20,3 +25,6 @@ main = do
   traverse_ (putStrLn . classify) values
   shared <- readIORef cell
   printLn $ map (\v => v + 1) shared
+  case raw of
+    _ :: value :: _ => printLn (singleton (cast value))
+    _ => pure ()
