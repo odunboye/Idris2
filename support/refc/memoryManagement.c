@@ -347,7 +347,7 @@ static size_t cc_roots_cap = 0;
  * cc_roots_push (realloc + length increment) and on the header bit flips,
  * producing duplicated buffer entries, lost entries, or torn headers.
  *
- * Recursive because collectWhite() invokes user finalizers via
+ * Recursive because cycle collection invokes user finalizers via
  * idris2_apply_closure on GC_POINTER_TAG values, and those finalizers can
  * re-enter idris2_removeReference -> possibleCycleRoot on the same thread
  * while we still hold the lock.  pthread_once initializes the mutex lazily
@@ -407,7 +407,7 @@ void idris2_cc_unlock(void) { CC_UNLOCK(); }
 #ifndef IDRIS2_NO_THREADS
 static _Thread_local int idris2_removeRef_depth = 0;
 /* Prevents re-entrant safepoint requests when a GC_POINTER finalizer runs
- * during collectWhite and triggers the threshold in removeReference. */
+ * during cycle collection and triggers the threshold in removeReference. */
 static _Thread_local int idris2_in_collect = 0;
 /* idris2_cc_lock_depth is declared earlier (before CC_LOCK/CC_UNLOCK macros). */
 /* Election flag: exactly one thread may drive request_safepoint at a time.
@@ -461,202 +461,6 @@ static void possibleCycleRootLocked(Value *v) {
   }
 }
 
-// ---- Phase 1: MarkGrey -------------------------------------------------
-// Simulate trial deletion of all internal (intra-cycle) references by
-// decrementing child refcounts and marking every reachable node grey.
-
-static void markGrey(Value *v) {
-  if (!v || idris2_vp_is_unboxed(v))
-    return;
-  if (atomic_load_explicit(&v->header.refCounter, memory_order_relaxed) ==
-      IDRIS2_VP_REFCOUNTER_MAX)
-    return;
-  if (CC_GET_COLOUR(v) == CC_GREY)
-    return;
-  CC_SET_COLOUR(v, CC_GREY);
-  switch (v->header.tag) {
-  case CLOSURE_TAG: {
-    Value_Closure *cl = (Value_Closure *)v;
-    for (int i = 0; i < cl->filled; i++) {
-      Value *c = cl->args[i];
-      if (!c || idris2_vp_is_unboxed(c))
-        continue;
-      CC_CHILD_DEC(c);
-      markGrey(c);
-    }
-    break;
-  }
-  case INLINE_BITS64_CONS_TAG:
-  case CONSTRUCTOR_TAG: {
-    Value_Constructor *co = (Value_Constructor *)v;
-    for (int i = idris2_hasInlineListHead(v); i < co->total; i++) {
-      Value *c = co->args[i];
-      if (!c || idris2_vp_is_unboxed(c))
-        continue;
-      CC_CHILD_DEC(c);
-      markGrey(c);
-    }
-    break;
-  }
-  case IOREF_TAG: {
-    Value *c = atomic_load_explicit(&((Value_IORef *)v)->v, memory_order_relaxed);
-    if (c && !idris2_vp_is_unboxed(c)) {
-      CC_CHILD_DEC(c);
-      markGrey(c);
-    }
-    break;
-  }
-  case ARRAY_TAG: {
-    Value_Array *a = (Value_Array *)v;
-    for (int i = 0; i < a->capacity; i++) {
-      Value *c = atomic_load_explicit(&a->arr[i], memory_order_relaxed);
-      if (!c || idris2_vp_is_unboxed(c))
-        continue;
-      CC_CHILD_DEC(c);
-      markGrey(c);
-    }
-    break;
-  }
-  case GC_POINTER_TAG: {
-    Value_GCPointer *gcp = (Value_GCPointer *)v;
-    if (gcp->p) {
-      CC_CHILD_DEC((Value *)gcp->p);
-      markGrey((Value *)gcp->p);
-    }
-    if (gcp->onCollectFct) {
-      CC_CHILD_DEC((Value *)gcp->onCollectFct);
-      markGrey((Value *)gcp->onCollectFct);
-    }
-    break;
-  }
-  default:
-    break;
-  }
-}
-
-// ---- Phase 2a: ScanBlack -----------------------------------------------
-// Restore refcounts for objects that are still externally referenced.
-
-static void scanBlack(Value *v) {
-  if (!v || idris2_vp_is_unboxed(v))
-    return;
-  if (atomic_load_explicit(&v->header.refCounter, memory_order_relaxed) ==
-      IDRIS2_VP_REFCOUNTER_MAX)
-    return;
-  CC_SET_COLOUR(v, CC_BLACK);
-  switch (v->header.tag) {
-  case CLOSURE_TAG: {
-    Value_Closure *cl = (Value_Closure *)v;
-    for (int i = 0; i < cl->filled; i++) {
-      Value *c = cl->args[i];
-      if (!c || idris2_vp_is_unboxed(c))
-        continue;
-      CC_CHILD_INC(c);
-      if (CC_GET_COLOUR(c) != CC_BLACK)
-        scanBlack(c);
-    }
-    break;
-  }
-  case INLINE_BITS64_CONS_TAG:
-  case CONSTRUCTOR_TAG: {
-    Value_Constructor *co = (Value_Constructor *)v;
-    for (int i = idris2_hasInlineListHead(v); i < co->total; i++) {
-      Value *c = co->args[i];
-      if (!c || idris2_vp_is_unboxed(c))
-        continue;
-      CC_CHILD_INC(c);
-      if (CC_GET_COLOUR(c) != CC_BLACK)
-        scanBlack(c);
-    }
-    break;
-  }
-  case IOREF_TAG: {
-    Value *c = atomic_load_explicit(&((Value_IORef *)v)->v, memory_order_relaxed);
-    if (c && !idris2_vp_is_unboxed(c)) {
-      CC_CHILD_INC(c);
-      if (CC_GET_COLOUR(c) != CC_BLACK)
-        scanBlack(c);
-    }
-    break;
-  }
-  case ARRAY_TAG: {
-    Value_Array *a = (Value_Array *)v;
-    for (int i = 0; i < a->capacity; i++) {
-      Value *c = atomic_load_explicit(&a->arr[i], memory_order_relaxed);
-      if (!c || idris2_vp_is_unboxed(c))
-        continue;
-      CC_CHILD_INC(c);
-      if (CC_GET_COLOUR(c) != CC_BLACK)
-        scanBlack(c);
-    }
-    break;
-  }
-  case GC_POINTER_TAG: {
-    Value_GCPointer *gcp = (Value_GCPointer *)v;
-    if (gcp->p) {
-      CC_CHILD_INC((Value *)gcp->p);
-      if (CC_GET_COLOUR((Value *)gcp->p) != CC_BLACK)
-        scanBlack((Value *)gcp->p);
-    }
-    if (gcp->onCollectFct) {
-      CC_CHILD_INC((Value *)gcp->onCollectFct);
-      if (CC_GET_COLOUR((Value *)gcp->onCollectFct) != CC_BLACK)
-        scanBlack((Value *)gcp->onCollectFct);
-    }
-    break;
-  }
-  default:
-    break;
-  }
-}
-
-// ---- Phase 2: Scan -----------------------------------------------------
-// Mark WHITE nodes whose refcount stayed at 0 (garbage); restore live ones.
-
-static void scan(Value *v) {
-  if (!v || idris2_vp_is_unboxed(v))
-    return;
-  if (CC_GET_COLOUR(v) != CC_GREY)
-    return;
-  if (atomic_load_explicit(&v->header.refCounter, memory_order_relaxed) > 0) {
-    scanBlack(v);
-  } else {
-    CC_SET_COLOUR(v, CC_WHITE);
-    switch (v->header.tag) {
-    case CLOSURE_TAG: {
-      Value_Closure *cl = (Value_Closure *)v;
-      for (int i = 0; i < cl->filled; i++)
-        scan(cl->args[i]);
-      break;
-    }
-    case INLINE_BITS64_CONS_TAG:
-    case CONSTRUCTOR_TAG: {
-      Value_Constructor *co = (Value_Constructor *)v;
-      for (int i = idris2_hasInlineListHead(v); i < co->total; i++)
-        scan(co->args[i]);
-      break;
-    }
-    case IOREF_TAG:
-      scan(atomic_load_explicit(&((Value_IORef *)v)->v, memory_order_relaxed));
-      break;
-    case ARRAY_TAG: {
-      Value_Array *a = (Value_Array *)v;
-      for (int i = 0; i < a->capacity; i++)
-        scan(atomic_load_explicit(&a->arr[i], memory_order_relaxed));
-      break;
-    }
-    case GC_POINTER_TAG: {
-      Value_GCPointer *gcp = (Value_GCPointer *)v;
-      scan((Value *)gcp->p);
-      scan((Value *)gcp->onCollectFct);
-      break;
-    }
-    default:
-      break;
-    }
-  }
-}
-
 // ---- Phase 3: CollectWhite ---------------------------------------------
 
 // Free non-Value internal resources of v, then free(v) itself.
@@ -676,7 +480,7 @@ static void freeValueDirect(Value *v) {
     IDRIS2_FREE(((Value_Buffer *)v)->buffer);
     break;
   case ARRAY_TAG:
-    // arr entries were freed by the collectWhite recursion; free the array
+    // arr entries were freed by the white discovery; free the array
     // itself.
     IDRIS2_FREE(((Value_Array *)v)->arr);
     break;
@@ -716,57 +520,126 @@ typedef struct {
   Value **items;
   size_t len;
   size_t cap;
-} WhiteList;
+} ValueList;
 
-/* Discover first, reclaim later. A shared child or a back-edge can revisit a
- * node after its first DFS visit; freeing during DFS dereferenced freed headers. */
-static void collectWhite(Value *v, WhiteList *white) {
-  if (!v || idris2_vp_is_unboxed(v))
-    return;
-  if (CC_GET_COLOUR(v) != CC_WHITE || CC_GET_BUFFERED(v))
-    return;
-  CC_SET_COLOUR(v, CC_BLACK); // prevent re-entry
-
-  if (white->len == white->cap) {
-    white->cap = white->cap ? white->cap * 2 : 64;
-    white->items = IDRIS2_REALLOC(white->items, white->cap * sizeof(Value *));
-    IDRIS2_REFC_VERIFY(white->items, "white-list realloc failed");
+static void pushValue(ValueList *list, Value *v) {
+  if (list->len == list->cap) {
+    list->cap = list->cap ? list->cap * 2 : 64;
+    list->items = IDRIS2_REALLOC(list->items, list->cap * sizeof(Value *));
+    IDRIS2_REFC_VERIFY(list->items, "cycle collector worklist allocation failed");
   }
-  white->items[white->len++] = v;
+  list->items[list->len++] = v;
+}
 
+static void pushChild(ValueList *pending, Value *child) {
+  if (child && !idris2_vp_is_unboxed(child))
+    pushValue(pending, child);
+}
+
+/* Push edges in reverse so popping preserves the previous depth-first order.
+ * Inline Bits64 heads hold raw bits and must never be treated as pointers. */
+static void pushChildren(ValueList *pending, Value *v) {
   switch (v->header.tag) {
   case CLOSURE_TAG: {
     Value_Closure *cl = (Value_Closure *)v;
-    for (int i = 0; i < cl->filled; i++)
-      collectWhite(cl->args[i], white);
+    for (int i = cl->filled; i > 0; i--)
+      pushChild(pending, cl->args[i - 1]);
     break;
   }
   case INLINE_BITS64_CONS_TAG:
   case CONSTRUCTOR_TAG: {
     Value_Constructor *co = (Value_Constructor *)v;
-    for (int i = idris2_hasInlineListHead(v); i < co->total; i++)
-      collectWhite(co->args[i], white);
+    for (int i = co->total; i > idris2_hasInlineListHead(v); i--)
+      pushChild(pending, co->args[i - 1]);
     break;
   }
   case IOREF_TAG:
-    collectWhite(atomic_load_explicit(&((Value_IORef *)v)->v, memory_order_relaxed), white);
+    pushChild(pending, atomic_load_explicit(&((Value_IORef *)v)->v, memory_order_relaxed));
     break;
   case ARRAY_TAG: {
     Value_Array *a = (Value_Array *)v;
-    for (int i = 0; i < a->capacity; i++)
-      collectWhite(atomic_load_explicit(&a->arr[i], memory_order_relaxed), white);
+    for (int i = a->capacity; i > 0; i--)
+      pushChild(pending, atomic_load_explicit(&a->arr[i - 1], memory_order_relaxed));
     break;
   }
   case GC_POINTER_TAG: {
     Value_GCPointer *gcp = (Value_GCPointer *)v;
-    collectWhite((Value *)gcp->p, white);
-    collectWhite((Value *)gcp->onCollectFct, white);
+    pushChild(pending, (Value *)gcp->onCollectFct);
+    pushChild(pending, (Value *)gcp->p);
     break;
   }
   default:
     break;
   }
+}
 
+typedef enum { MARK_GREY, SCAN, RESTORE_BLACK, DISCOVER_WHITE } CycleWalk;
+
+/* Pending entries represent individual edges, except for the initial root.
+ * Trial deletion and restoration adjust edge counts before checking colour.
+ * SCAN uses the auxiliary list for restoration, while DISCOVER_WHITE uses it
+ * to record candidates in the order they will be visited for finalization. */
+static void walkCycles(Value *root, CycleWalk phase, ValueList *pending,
+                       ValueList *other) {
+  if (!root || idris2_vp_is_unboxed(root))
+    return;
+
+  if (phase == RESTORE_BLACK) {
+    /* A pinned finalizer candidate is already black. Restore its outgoing
+     * edges once, just as for a root newly found live during scanning. */
+    if (atomic_load_explicit(&root->header.refCounter, memory_order_relaxed) ==
+        IDRIS2_VP_REFCOUNTER_MAX)
+      return;
+    CC_SET_COLOUR(root, CC_BLACK);
+    pushChildren(pending, root);
+  } else {
+    pushValue(pending, root);
+  }
+
+  bool is_edge = phase != MARK_GREY;
+  while (pending->len) {
+    Value *v = pending->items[--pending->len];
+    switch (phase) {
+    case MARK_GREY:
+      if (is_edge)
+        CC_CHILD_DEC(v);
+      is_edge = true;
+      if (CC_GET_COLOUR(v) != CC_GREY &&
+          atomic_load_explicit(&v->header.refCounter, memory_order_relaxed) !=
+              IDRIS2_VP_REFCOUNTER_MAX) {
+        CC_SET_COLOUR(v, CC_GREY);
+        pushChildren(pending, v);
+      }
+      break;
+    case SCAN:
+      if (CC_GET_COLOUR(v) != CC_GREY)
+        break;
+      if (atomic_load_explicit(&v->header.refCounter, memory_order_relaxed) > 0) {
+        /* Keep the unfinished scan edges separate from restoration edges. */
+        walkCycles(v, RESTORE_BLACK, other, NULL);
+      } else {
+        CC_SET_COLOUR(v, CC_WHITE);
+        pushChildren(pending, v);
+      }
+      break;
+    case RESTORE_BLACK:
+      CC_CHILD_INC(v);
+      if (CC_GET_COLOUR(v) != CC_BLACK &&
+          atomic_load_explicit(&v->header.refCounter, memory_order_relaxed) !=
+              IDRIS2_VP_REFCOUNTER_MAX) {
+        CC_SET_COLOUR(v, CC_BLACK);
+        pushChildren(pending, v);
+      }
+      break;
+    case DISCOVER_WHITE:
+      if (CC_GET_COLOUR(v) == CC_WHITE && !CC_GET_BUFFERED(v)) {
+        CC_SET_COLOUR(v, CC_BLACK);
+        pushValue(other, v);
+        pushChildren(pending, v);
+      }
+      break;
+    }
+  }
 }
 
 // ---- cc_roots bookkeeping helpers -------------------------------------
@@ -854,24 +727,26 @@ void idris2_collectCycles(void) {
     return;
   }
 
+  ValueList pending = {0};
+  ValueList restore = {0};
   bool finalized;
   do {
   finalized = false;
   // Phase 1 (MarkRoots + MarkGrey):
-  //   - PURPLE roots: begin trial deletion via markGrey.
-  //   - GREY roots: already visited by markGrey() as a child of another root
+  //   - PURPLE roots: begin trial deletion via the grey walk.
+  //   - GREY roots: already visited by the grey walk as a child of another root
   //     in this same pass.  Leave them in cc_roots so Phase 2 (scan) can
   //     inspect their trial-decremented refcount and either restore them via
-  //     scanBlack or mark them WHITE for collection.  Do NOT free them here —
-  //     their rc was decremented by the parent's markGrey traversal and may
-  //     still be restored to > 0 by a subsequent scanBlack call.
+  //     black restoration or mark them WHITE for collection.  Do NOT free them here —
+  //     their rc was decremented by the parent's grey walk and may
+  //     still be restored to > 0 by a subsequent restoration.
   //   - All other colours (BLACK/WHITE): stale entry — the object was already
   //     removed from cc_roots and freed by removeReference when its rc reached
   //     0.  This branch should be unreachable now, but guard it defensively.
   for (size_t i = 0; i < cc_roots_len; i++) {
     Value *v = cc_roots[i];
     if (CC_GET_COLOUR(v) == CC_PURPLE) {
-      markGrey(v);
+      walkCycles(v, MARK_GREY, &pending, NULL);
     }
     // GREY: leave in cc_roots for Phase 2 scan() to handle.
     // (BLACK/WHITE entries are removed by removeReference before they get
@@ -881,7 +756,7 @@ void idris2_collectCycles(void) {
   // Phase 2 (Scan): restore live objects, mark confirmed garbage WHITE.
   for (size_t i = 0; i < cc_roots_len; i++) {
     if (cc_roots[i])
-      scan(cc_roots[i]);
+      walkCycles(cc_roots[i], SCAN, &pending, &restore);
   }
 
   // Phase 3 (CollectRoots/CollectWhite): free garbage cycles.
@@ -893,11 +768,11 @@ void idris2_collectCycles(void) {
   cc_roots_len = 0;
   cc_roots_cap = 0;
 
-  WhiteList white = {0};
+  ValueList white = {0};
   for (size_t i = 0; i < old_len; i++)
     CC_CLR_BUFFERED(old_roots[i]);
   for (size_t i = 0; i < old_len; i++)
-    collectWhite(old_roots[i], &white);
+    walkCycles(old_roots[i], DISCOVER_WHITE, &pending, &white);
   IDRIS2_FREE(old_roots);
 
   bool has_finalizers = false;
@@ -910,12 +785,12 @@ void idris2_collectCycles(void) {
 
   if (has_finalizers) {
     /* Callbacks execute normal Idris code, not trial-deleted (rc==0) objects.
-     * Discovery marked every candidate BLACK. scanBlack therefore restores
+     * Discovery marked every candidate BLACK. Restoration visits
      * each node's outgoing edges exactly once without recursive revisits.
      * Pin EVERY candidate so callback releases cannot invalidate this list.
      * This also allows a callback to resurrect an object in a live IORef. */
     for (size_t i = 0; i < white.len; i++)
-      scanBlack(white.items[i]);
+      walkCycles(white.items[i], RESTORE_BLACK, &pending, NULL);
     for (size_t i = 0; i < white.len; i++)
       idris2_newReference(white.items[i]);
     /* User finalizers may block, fork or join. Once normal counts are
@@ -951,6 +826,8 @@ void idris2_collectCycles(void) {
   }
   IDRIS2_FREE(white.items);
   } while (finalized && cc_roots_len != 0);
+  IDRIS2_FREE(restore.items);
+  IDRIS2_FREE(pending.items);
   idris2_in_collect = 0;
   idris2_release_safepoint();
 #ifndef IDRIS2_NO_THREADS

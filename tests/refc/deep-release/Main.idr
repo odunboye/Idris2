@@ -11,6 +11,13 @@ buildList : Nat -> List Bits64 -> List Bits64
 buildList Z tail = tail
 buildList (S n) tail = buildList n (cast (S n) :: tail)
 
+sumFrom : Bits64 -> List Bits64 -> Bits64
+sumFrom acc [] = acc
+sumFrom acc (x :: xs) = sumFrom (acc + x) xs
+
+sumShared : List Bits64 -> Bits64
+sumShared xs = sumFrom 0 xs + sum xs
+
 first : List Bits64 -> Bits64
 first [] = 0
 first (x :: _) = x
@@ -43,3 +50,4 @@ main = do
   printLn $ first (buildList n shared)
   printLn $ sum shared
   putStrLn !finalizerOrder
+  printLn $ sumShared (buildList 50000 [])
