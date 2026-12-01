@@ -2922,6 +2922,81 @@ specializeKnownFolds True comparisons defs = do
                     _ => pure (n, d)) defs
                 pure (rewritten, SortedMap.toList !(get KnownFoldWorkers))
 
+denseWordName : String -> Name
+denseWordName name = NS (mkNamespace "Data.Buffer.DenseBits64") (UN (Basic name))
+
+-- After lifting, the callback has one index parameter and captures its
+-- seed (and optionally its stride). DenseIndex is represented by its Int.
+data DenseGenerator = UnitStep | CapturedStride Bool
+
+denseGenerator : ANFDef -> Maybe DenseGenerator
+denseGenerator (MkAFun [seed, index]
+    (ALet _ castIndex (AOp _ Nothing (Cast IntType Bits64Type) [ALocal i])
+       (AOp _ Nothing (Add Bits64Type) [ALocal left, ALocal right]))) =
+    if i == index && ((left == seed && right == castIndex) ||
+                      (right == seed && left == castIndex))
+        then Just UnitStep else Nothing
+denseGenerator (MkAFun [first, second, index]
+    (ALet _ scaled
+        (ALet _ castIndex (AOp _ Nothing (Cast IntType Bits64Type) [ALocal i])
+           (AOp _ Nothing (Mul Bits64Type) [ALocal a, ALocal b]))
+        (AOp _ Nothing (Add Bits64Type) [ALocal c, ALocal d]))) =
+    let usesScaled = \cap => (c == cap && d == scaled) || (d == cap && c == scaled)
+        usesIndex = \cap => (a == cap && b == castIndex) || (b == cap && a == castIndex) in
+    if i /= index then Nothing
+    else if usesScaled first && usesIndex second then Just (CapturedStride True)
+    else if usesScaled second && usesIndex first then Just (CapturedStride False)
+    else Nothing
+denseGenerator _ = Nothing
+
+denseArguments : DenseGenerator -> List AVar -> Maybe (Name, List AVar)
+denseArguments UnitStep [seed] =
+    if seed == ANull then Nothing else Just (denseWordName "generateProgression", [seed])
+denseArguments (CapturedStride firstSeed) [first, second] =
+    if first == ANull || second == ANull then Nothing else
+        Just (denseWordName "generateAffine", if firstSeed then [first, second] else [second, first])
+denseArguments _ _ = Nothing
+
+rewriteDenseGenerators : SortedMap Name DenseGenerator
+    -> SortedMap Int (Name, List AVar) -> ANF -> ANF
+rewriteDenseGenerators targets known = go where
+    go : ANF -> ANF
+    go (ALet fc local value body) =
+        case value of
+            AUnderApp _ callback 1 captures =>
+                case lookup callback targets >>= (\plan => denseArguments plan captures) of
+                    Just args =>
+                        let changed = rewriteDenseGenerators targets (insert local args known) body in
+                        if contains (ALocal local) (freeVariables changed)
+                            then ALet fc local value changed else changed
+                    Nothing => ALet fc local value (go body)
+            _ => ALet fc local (go value) (go body)
+    go original@(AAppName fc Nothing name [size, ALocal callback, world]) =
+        if name == denseWordName "generate" then
+            case lookup callback known of
+                Just (helper, args) => AAppName fc Nothing helper (size :: args ++ [world])
+                Nothing => original
+        else original
+    go (AConCase fc sc alts def) =
+        AConCase fc sc (map (\(MkAConAlt n info tag args body) =>
+            MkAConAlt n info tag args (go body)) alts) (map go def)
+    go (AConstCase fc sc alts def) =
+        AConstCase fc sc (map (\(MkAConstAlt c body) =>
+            MkAConstAlt c (go body)) alts) (map go def)
+    go leaf = leaf
+
+specializeDenseGenerators : List (Name, ANFDef) -> List (Name, ANFDef)
+specializeDenseGenerators defs =
+    let table = SortedMap.fromList defs in
+    case (SortedMap.lookup (denseWordName "generateProgression") table,
+          SortedMap.lookup (denseWordName "generateAffine") table) of
+        (Just (MkAFun [_, _, _] _), Just (MkAFun [_, _, _, _] _)) =>
+            let targets = fromList $ mapMaybe (\(n, d) => map (n,) (denseGenerator d)) defs in
+            map (\(n, def) => case def of
+                MkAFun args body => (n, MkAFun args (rewriteDenseGenerators targets empty body))
+                _ => (n, def)) defs
+        _ => defs
+
 export
 generateCSourceFile : {auto c : Ref Ctxt Defs}
                    -> {default [] additionalFFILangs : List String}
@@ -2938,7 +3013,9 @@ generateCSourceFile originalDefs outn =
      _ <- newRef IndentLevel 0
      _ <- newRef StructDecls (the (SortedMap String (List (String, CFType))) empty)
      _ <- newRef CallbackDecls (the (SortedMap String (List CFType, CFType, Bool)) empty)
-     let simplified = map (\(name, def) => (name, removeTemporaryConstructors def)) originalDefs
+     let denseDefs : List (Name, ANFDef) =
+         if withMain then specializeDenseGenerators originalDefs else originalDefs
+     let simplified = map (\(name, def) => (name, removeTemporaryConstructors def)) denseDefs
      let comparisons = fromList $ mapMaybe (\(n, d) => map (\pair => (n, pair)) (comparisonBody d)) simplified
      (knownDefs, foldWorkers) <- specializeKnownFolds withMain comparisons simplified
      (defs, fieldWorkers) <- specializeFieldFunctions withMain knownDefs
@@ -3007,7 +3084,10 @@ compileExprWhole c s outputDir tm outfile = do
     let outobj = outputDir </> outfile ++ ".o"
     let outexec = outputDir </> outfile
     coreLift_ $ mkdirAll outputDir
-    cdata <- getCompileData False ANF tm
+    let generator = denseWordName "generate"
+    let helpers = [(generator, denseWordName "generateProgression"),
+                   (generator, denseWordName "generateAffine")]
+    cdata <- getCompileDataWith {linkedHelpers = helpers} [] False ANF tm
     let defs = anf cdata
     generateCSourceFile defs outn
     Just _ <- compileCObjectFile outn outobj

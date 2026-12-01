@@ -18,3 +18,18 @@ if idris2_no_clean --source-dir build/src --check build/src/Reject.idr > build/r
 fi
 grep -q 'While processing right hand side of mixed' build/reject.log
 $VALGRIND ./build/exec/dense_bits64 18446744073709551615 268435456
+cp Auto.idr build/src/
+idris2_no_clean --source-dir build/src --cg refc -o automatic_dense build/src/Auto.idr
+function_body() {
+  awk -v name="$1" '
+    $0 == "Value *" name { definition = ++seen == 2 }
+    definition { print; if ($0 == "}") exit }
+  ' build/exec/automatic_dense.c
+}
+function_body Auto_progression | grep -q 'Data_Buffer_DenseBits64_generateProgression'
+function_body Auto_strided | grep -q 'Data_Buffer_DenseBits64_generateAffine'
+if function_body Auto_progression | grep -q 'Auto_progression_0'; then
+  exit 1
+fi
+function_body Auto_squares | grep -Eq 'Data_Buffer_DenseBits64_generate[(,]'
+$VALGRIND ./build/exec/automatic_dense 5 18446744073709551615

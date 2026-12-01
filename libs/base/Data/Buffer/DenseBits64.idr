@@ -118,6 +118,12 @@ generateAffine n seed step = case byteCount n of
   Nothing => pure Nothing
   Just bytes => map (Just . MkDenseBits64) (primIO (prim__affine bytes seed step))
 
+-- RefC also calls this entry when the ordinary generator callback is
+-- proved to be a unit-step progression.
+%noinline
+generateProgression : (n : Nat) -> Bits64 -> IO (Maybe (DenseBits64 n))
+generateProgression n seed = generateAffine n seed 1
+
 ||| Sum every word modulo 2^64, starting at the given accumulator.
 export %inline
 sumWords : Bits64 -> DenseBits64 n -> IO Bits64

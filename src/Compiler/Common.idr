@@ -268,10 +268,11 @@ getExported backend all
 -- Return the names, the type tags, and a compiled version of the expression
 export
 getCompileDataWith : {auto c : Ref Ctxt Defs} ->
+                     {default [] linkedHelpers : List (Name, Name)} ->
                      List String -> -- which FFI(s), if compiling foreign exports
                      (doLazyAnnots : Bool) ->
                      UsePhase -> ClosedTerm -> Core CompileData
-getCompileDataWith exports doLazyAnnots phase_in tm_in
+getCompileDataWith {linkedHelpers} exports doLazyAnnots phase_in tm_in
     = do log "compile.execute" 10 $ "Getting compiled data for: " ++ show tm_in
          sopts <- getSession
          let phase = foldl {t=List} (flip $ maybe id max) phase_in $
@@ -319,6 +320,16 @@ getCompileDataWith exports doLazyAnnots phase_in tm_in
          defs <- get Ctxt
          logTime 2 "Get names" $ getAllDesc (natHackNames' ++ ns) arr defs
 
+         -- A backend may need a library entry when its ordinary counterpart
+         -- is reachable. Older libraries can omit that optional entry.
+         for_ linkedHelpers $ \(trigger, helper) => do
+           Resolved triggerId <- toResolvedNames trigger | _ => pure ()
+           Just _ <- coreLift $ readArray arr triggerId | Nothing => pure ()
+           -- Call arity can depend on the helper's full definition, even
+           -- when the original term did not contain a call to that helper.
+           Just _ <- lookupCtxtExact helper (gamma defs) | Nothing => pure ()
+           resolvedHelper <- toResolvedNames helper
+           getAllDesc [resolvedHelper] arr defs
          let entries = catMaybes !(coreLift (toList arr))
          let allNs = map (Resolved . fst) entries
          cns <- traverse toFullNames allNs
