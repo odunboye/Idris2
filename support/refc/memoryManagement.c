@@ -91,6 +91,10 @@ Value_Constructor *idris2_newConstructor(int total, int tag) {
 Value *idris2_newBits64Cons(Value *head, Value *tail, int tag) {
   uint64_t payload = idris2_vp_to_Bits64(head);
   idris2_removeReference(head);
+  return idris2_newBits64ConsValue(payload, tail, tag);
+}
+
+Value *idris2_newBits64ConsValue(uint64_t payload, Value *tail, int tag) {
   Value_Constructor *node = idris2_newConstructor(2, tag);
   node->header.tag = INLINE_BITS64_CONS_TAG;
   memcpy(&node->args[0], &payload, sizeof payload);

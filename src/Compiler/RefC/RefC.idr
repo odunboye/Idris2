@@ -1850,6 +1850,59 @@ bits64Fold comparisons self [a, b] (AConCase _ (ALocal list) alts Nothing) = do
             else Nothing
 bits64Fold _ _ _ _ = Nothing
 
+-- The worker owns one list accumulator. It may return it unchanged or
+-- transfer it into one cons and loop with a checked scalar update.
+bits64BuilderBody : SortedMap Name (PrimType, String) -> Name -> List Int -> Int
+                  -> SortedMap Int ScalarRep -> ANF -> Maybe (Bool, List String)
+bits64BuilderBody _ _ _ list _ (AV _ (ALocal v)) =
+    if v == list then Just (False, ["return \{varName (ALocal list)};"]) else Nothing
+bits64BuilderBody comparisons self params list env
+    (ALet _ i (ACon _ _ CONS (Just tag) [head, ALocal tail]) (AAppName _ Nothing target args)) =
+    if self /= target || tail /= list || length params /= length args then Nothing else do
+        payload <- scalarOperand env Bits64Type head
+        next <- traverse (\(param, arg) =>
+            if param == list
+                then if arg == ALocal i then Just Nothing else Nothing
+                else map Just (scalarOperand env Bits64Type arg)) (zip params args)
+        let updates = mapMaybe (\(param, arg) => map (\x => (param, x)) arg) (zip params next)
+        let listVar = varName (ALocal list)
+        Just (True, map (\(param, value) => "uint64_t next_\{show param} = \{value};") updates ++
+                    ["\{listVar} = idris2_newBits64ConsValue(\{payload}, \{listVar}, \{show tag});"] ++
+                    map (\(param, _) => "\{varName (ALocal param)} = next_\{show param};") updates ++
+                    ["continue;"])
+bits64BuilderBody comparisons self params list env (ALet _ i value body) = do
+    v <- scalarPlan comparisons self [] Bits64Type env value
+    ct <- scalarType v.rep
+    (builds, rest) <- bits64BuilderBody comparisons self params list (insert i v.rep env) body
+    let name = varName (ALocal i)
+    Just (builds, ["\{ct} \{name};"] ++ v.emitTo (Just name) ++ rest)
+bits64BuilderBody comparisons self params list env (AConstCase _ sc alts def) = do
+    (rep, var) <- scalarLocal env sc
+    branches <- traverse (\(MkAConstAlt c body) => do
+        lit <- caseLiteral rep c
+        plan <- bits64BuilderBody comparisons self params list env body
+        Just (lit, plan)) alts
+    fallback <- traverse (bits64BuilderBody comparisons self params list env) def
+    if null branches || (isNothing fallback && not (rep == Predicate && sort (map fst branches) == ["0", "1"]))
+        then Nothing else do
+        let builds = any (fst . snd) branches || any fst fallback
+        let code = concatMap (\(lit, (_, lines)) => ["if (\{var} == \{lit}) {"] ++
+                        map ("    " ++) lines ++ ["} else"]) branches
+        Just (builds, code ++ ["{"] ++ maybe ["    IDRIS2_ABORT();"] (map ("    " ++) . snd) fallback ++ ["}"])
+bits64BuilderBody _ _ _ _ _ _ = Nothing
+
+bits64Builder : SortedMap Name (PrimType, String) -> Name -> List Int -> ANF
+              -> Maybe (Int, List String)
+bits64Builder comparisons self params@[_, _, _] anf =
+    head' $ mapMaybe (\list => do
+        let scalars = filter (/= list) params
+        if not (all (\i => scalarEvidence comparisons Bits64Type i anf) scalars)
+            then Nothing else do
+            let env = fromList (map (\i => (i, Number Bits64Type)) scalars)
+            (builds, code) <- bits64BuilderBody comparisons self params list env anf
+            if builds then Just (list, code) else Nothing) params
+bits64Builder _ _ _ _ = Nothing
+
 createCFunctions : {auto c : Ref Ctxt Defs}
                 -> {auto a : Ref ArgCounter Nat}
                 -> {auto _ : Ref ConstDef (SortedMap Constant ConstDef)}
@@ -1927,7 +1980,27 @@ createCFunctions comparisons n (MkAFun args anf) = do
                 emit EmptyFC "return idris2_mkBits64(\{worker}(\{listVar}, scalar_acc));"
                 decreaseIndentation
                 emit EmptyFC "}\n"
-            Nothing => emitBoxedFunction fullName fn args anf
+            Nothing => case bits64Builder comparisons fullName args anf of
+                Just (list, lines) => do
+                    let worker = "__idris2_refc_builder_" ++ cName fullName
+                    let native = map (\i => (if i == list then "Value *" else "uint64_t ") ++ varName (ALocal i)) args
+                    emit EmptyFC "static Value *\{worker}(\{showSep ", " native}) {"
+                    emit EmptyFC "    for (;;) {"
+                    emit EmptyFC "        idris2_safepoint_poll();"
+                    traverse_ (emit EmptyFC . ("        " ++)) lines
+                    emit EmptyFC "    }"
+                    emit EmptyFC "}"
+                    emit EmptyFC fn
+                    emit EmptyFC "{"
+                    increaseIndentation
+                    let words = filter (/= list) args
+                    traverse_ (\i => emit EmptyFC "uint64_t scalar_\{show i} = idris2_vp_to_Bits64(\{varName (ALocal i)});") words
+                    removeVars (map (varName . ALocal) words)
+                    let call = map (\i => if i == list then varName (ALocal i) else "scalar_" ++ show i) args
+                    emit EmptyFC "return \{worker}(\{showSep ", " call});"
+                    decreaseIndentation
+                    emit EmptyFC "}\n"
+                Nothing => emitBoxedFunction fullName fn args anf
 
   where
     emitBoxedFunction : Name -> String -> List Int -> ANF -> Core ()

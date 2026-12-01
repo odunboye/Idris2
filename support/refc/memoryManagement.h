@@ -135,6 +135,8 @@ static inline int idris2_hasInlineListHead(const Value *node) {
  * archive has only the older tag-only packed ABI. */
 #define idris2_newBits64Cons idris2_newBits64Cons_packed_abi_v2
 Value *idris2_newBits64Cons(Value *head, Value *tail, int tag);
+#define idris2_newBits64ConsValue idris2_newBits64ConsValue_packed_abi_v2
+Value *idris2_newBits64ConsValue(uint64_t head, Value *tail, int tag);
 #else
 static inline Value *idris2_newBits64Cons(Value *head, Value *tail, int tag) {
   Value_Constructor *node = idris2_newConstructor(2, tag);
@@ -142,6 +144,10 @@ static inline Value *idris2_newBits64Cons(Value *head, Value *tail, int tag) {
   node->args[1] = tail;
   return (Value *)node;
 }
+static inline Value *idris2_newBits64ConsValue(uint64_t head, Value *tail, int tag) {
+  return idris2_newBits64Cons(idris2_mkBits64(head), tail, tag);
+}
+
 #endif
 
 /* An inline head is newly owned. A conventional head is borrowed until

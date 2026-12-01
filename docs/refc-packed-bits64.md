@@ -11,6 +11,12 @@ matching can read both node layouts, so a list can pass through polymorphic
 Idris code without a layout conversion. A consumer materializes a separate
 `Bits64` value only when it uses the head.
 
+A matching tail-recursive builder can also keep its two `Bits64` state
+arguments as C scalars. The worker transfers the list accumulator into a
+new cons after computing a supported scalar update. In the packed profile,
+the constructor writes the full-width head directly into the node. The
+default profile uses conventional boxed heads with the same worker.
+
 A first-order, tail-recursive consumer can also keep its `Bits64`
 accumulator in a C scalar and read the head directly. RefC selects that
 worker when the empty case returns the accumulator and the nonempty case

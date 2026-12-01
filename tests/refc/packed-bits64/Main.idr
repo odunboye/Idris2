@@ -23,6 +23,10 @@ subtractBits : Bits64 -> List Bits64 -> Bits64
 subtractBits acc [] = acc
 subtractBits acc (value :: rest) = subtractBits (acc - value) rest
 
+buildBits : Bits64 -> Bits64 -> List Bits64 -> List Bits64
+buildBits n seed acc =
+  if n == 0 then acc else buildBits (n - 1) (seed + 1) (seed :: acc)
+
 -- Exercise polymorphic list consumers on a node built by a monomorphic
 -- producer. The input comes from argv so elaboration cannot fold the value.
 main : IO ()
@@ -40,4 +44,6 @@ main = do
       printLn $ sumBits mixed 0
       printLn $ subtractBits 0 mixed
       printLn mixed
+      printLn $ buildBits (cast value + 1) 18446744073709551615 shared
+      printLn shared
     _ => pure ()
