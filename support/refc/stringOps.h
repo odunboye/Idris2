@@ -14,6 +14,7 @@ Value *strIndex(Value *str, Value *i);
 Value *strCons(Value *c, Value *str);
 Value *strAppend(Value *a, Value *b);
 Value *idris2_appendStrings(size_t count, Value *const parts[], size_t lengths[]);
+Value *idris2_repeatStringAppend(uint64_t count, Value *piece, Value *initial);
 Value *strSubstr(Value *s, Value *start, Value *len);
 char *fastPack(Value *charList);
 Value *fastUnpack(char *str);

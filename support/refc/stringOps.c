@@ -1,5 +1,6 @@
 #include "stringOps.h"
 #include "refc_util.h"
+#include "safepoint.h"
 #include "utf8.h"
 
 Value *tail(Value *input) {
@@ -97,6 +98,37 @@ Value *idris2_appendStrings(size_t count, Value *const parts[], size_t lengths[]
     memcpy(out, ((Value_String *)parts[i])->str, lengths[i]);
     out += lengths[i];
   }
+  return (Value *)result;
+}
+
+/* Takes ownership of both inputs. The repeated bytes are produced directly
+ * in the final allocation, using only non-overlapping copies. */
+Value *idris2_repeatStringAppend(uint64_t count, Value *piece, Value *initial) {
+  if (count == 0 || !((Value_String *)piece)->str[0]) {
+    idris2_removeReference(piece);
+    return initial;
+  }
+
+  const char *fragment = ((Value_String *)piece)->str;
+  const char *seed = ((Value_String *)initial)->str;
+  size_t width = strlen(fragment);
+  size_t prefix = strlen(seed);
+  IDRIS2_REFC_VERIFY(count <= (SIZE_MAX - prefix - 1) / width,
+                     "repeated string size overflow");
+  size_t repeated = (size_t)count * width;
+  Value_String *result = idris2_mkEmptyString(prefix + repeated + 1);
+  memcpy(result->str, seed, prefix);
+  char *output = result->str + prefix;
+  memcpy(output, fragment, width);
+  for (size_t copied = width; copied < repeated;) {
+    idris2_safepoint_poll();
+    size_t remaining = repeated - copied;
+    size_t chunk = copied < remaining ? copied : remaining;
+    memcpy(output + copied, output, chunk);
+    copied += chunk;
+  }
+  idris2_removeReference(piece);
+  idris2_removeReference(initial);
   return (Value *)result;
 }
 

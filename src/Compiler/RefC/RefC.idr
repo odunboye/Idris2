@@ -2210,6 +2210,25 @@ returnsValueDirectly (APrimVal _ _) = True
 returnsValueDirectly (AErased _) = True
 returnsValueDirectly _ = False
 
+-- A countdown that only appends a fixed string to its accumulator can
+-- compute the final size up front. Verify the complete recursion shape.
+repeatAppend : SortedMap Name (PrimType, String) -> Name -> List Int -> ANF
+             -> Maybe (Int, Int, Int)
+repeatAppend comparisons self [count, piece, acc]
+    (ALet _ test condition (AConstCase _ (ALocal scrutinee)
+        [MkAConstAlt one (AV _ (ALocal done)),
+         MkAConstAlt zero (ALet _ next decrement
+            (ALet _ joined (AOp _ Nothing StrAppend [ALocal before, ALocal part])
+               (AAppName _ Nothing recur [ALocal n, ALocal p, ALocal a])))] Nothing)) =
+    if scrutinee == test && countdownComparison comparisons count condition &&
+       show one == "1" && show zero == "0" && acc == done &&
+       literalUpdate True count decrement == Just 1 &&
+       acc == before && piece == part && self == recur &&
+       next == n && piece == p && joined == a
+        then Just (count, piece, acc)
+        else Nothing
+repeatAppend _ _ _ _ = Nothing
+
 createCFunctions : {auto c : Ref Ctxt Defs}
                 -> {auto a : Ref ArgCounter Nat}
                 -> {auto _ : Ref ConstDef (SortedMap Constant ConstDef)}
@@ -2240,8 +2259,18 @@ createCFunctions {internalWorker} scalarPlans comparisons producers consumers di
     update FunctionDefinitions $ \otherDefs => (fn ++ ";\n") :: otherDefs
 
     let scalar = lookup fullName scalarPlans
-    case scalar of
-        Just (ty, ct, plan) => do
+    case (repeatAppend comparisons fullName args anf, scalar) of
+        (Just (count, piece, acc), _) => do
+            emit EmptyFC fn
+            emit EmptyFC "{"
+            increaseIndentation
+            emit EmptyFC "idris2_safepoint_poll();"
+            emit EmptyFC "uint64_t count = idris2_vp_to_Bits64(\{varName (ALocal count)});"
+            removeVars [varName (ALocal count)]
+            emit EmptyFC "return idris2_repeatStringAppend(count, \{varName (ALocal piece)}, \{varName (ALocal acc)});"
+            decreaseIndentation
+            emit EmptyFC "}\n"
+        (_, Just (ty, ct, plan)) => do
             let worker = "__idris2_refc_scalar_" ++ cName fullName
             let nativeArgs = map (\i => ct ++ " " ++ varName (ALocal i)) args
             let unboxedArgs = map (\i => "scalar_" ++ show i) args
@@ -2263,7 +2292,7 @@ createCFunctions {internalWorker} scalarPlans comparisons producers consumers di
             emit EmptyFC "return (Value*)idris2_mk\{cPrimType ty}(\{worker}(\{showSep ", " unboxedArgs}));"
             decreaseIndentation
             emit EmptyFC "}\n"
-        Nothing => case bits64Fold comparisons fullName args anf of
+        (_, Nothing) => case bits64Fold comparisons fullName args anf of
             Just (list, acc, head, plan) => do
                 let worker = "__idris2_refc_list_" ++ cName fullName
                 let listVar = varName (ALocal list)

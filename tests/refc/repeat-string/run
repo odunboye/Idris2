@@ -1,0 +1,7 @@
+. ../../testutils.sh
+set -e
+
+idris2_no_clean --cg refc -o repeat_string Main.idr
+grep -q 'return idris2_repeatStringAppend(' build/exec/repeat_string.c
+grep -q '= strAppend(' build/exec/repeat_string.c
+$VALGRIND ./build/exec/repeat_string 3 é '>'
