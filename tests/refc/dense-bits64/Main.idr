@@ -13,6 +13,11 @@ main = do
   printLn !(Dense.read buffer (Dense.index buffer FZ))
   printLn !(Dense.read buffer (Dense.index buffer (FS (FS FZ))))
   printLn !(Dense.foldWords 3 (+) 0 buffer)
+  Just affine <- Dense.generateAffine 3 seed 2 | Nothing => putStrLn "rejected"
+  printLn !(Dense.read affine (Dense.index affine (FS (FS FZ))))
+  printLn !(Dense.foldWords 3 (+) 7 affine)
+  Just empty <- Dense.generateAffine 0 seed 2 | Nothing => putStrLn "rejected"
+  printLn !(Dense.sumWords 19 empty)
   fixed <- Dense.pair seed (seed + 3)
   printLn !(Dense.read fixed (Dense.index fixed (FS FZ)))
   Just blank <- Dense.allocate 1 | Nothing => putStrLn "rejected"

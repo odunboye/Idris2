@@ -8,6 +8,11 @@ idris2_no_clean --source-dir build/src --cg refc -o dense_bits64 build/src/Main.
 grep -q 'idris2_newDenseBits64(' build/exec/dense_bits64.c
 grep -q 'idris2_getDenseBits64(' build/exec/dense_bits64.c
 grep -q 'idris2_setDenseBits64(' build/exec/dense_bits64.c
+grep -q 'idris2_affineDenseBits64(' build/exec/dense_bits64.c
+grep -q 'idris2_sumDenseBits64(' build/exec/dense_bits64.c
+if grep -q '^Value \*Data_Buffer_DenseBits64_foldWords' build/exec/dense_bits64.c; then
+  exit 1
+fi
 if idris2_no_clean --source-dir build/src --check build/src/Reject.idr > build/reject.log 2>&1; then
   exit 1
 fi

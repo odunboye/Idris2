@@ -253,6 +253,24 @@
 (define (blodwen-buffer-getbits64 buf loc)
   (bytevector-u64-ref buf loc (native-endianness)))
 
+(define (blodwen-buffer-affinebits64 size seed step)
+  (let ((buf (blodwen-new-buffer size)))
+    (let loop ((offset 0) (value seed))
+      (if (= offset size)
+          buf
+          (begin
+            (blodwen-buffer-setbits64 buf offset value)
+            (loop (+ offset 8) (modulo (+ value step) 18446744073709551616)))))))
+
+(define (blodwen-buffer-sumbits64 buf initial)
+  (let ((size (blodwen-buffer-size buf)))
+    (let loop ((offset 0) (acc initial))
+      (if (= offset size)
+          acc
+          (loop (+ offset 8)
+                (modulo (+ acc (blodwen-buffer-getbits64 buf offset))
+                        18446744073709551616))))))
+
 (define (blodwen-buffer-setint32 buf loc val)
   (bytevector-s32-set! buf loc val (native-endianness)))
 

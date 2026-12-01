@@ -51,6 +51,16 @@ write (MkDenseBits64 storage) (MkDenseIndex i) value =
          "node:lambda:size=>Buffer.alloc(size)"
 prim__allocateUninitialized : Int -> PrimIO Buffer
 
+%foreign "scheme:blodwen-buffer-affinebits64"
+         "RefC:idris2_affineDenseBits64"
+         "node:lambda:(size,seed,step)=>{const b=Buffer.allocUnsafe(size); for(let i=0;i<size;i+=8){b.writeBigUInt64LE(seed,i); seed=BigInt.asUintN(64,seed+step);} return b;}"
+prim__affine : Int -> Bits64 -> Bits64 -> PrimIO Buffer
+
+%foreign "scheme:blodwen-buffer-sumbits64"
+         "RefC:idris2_sumDenseBits64"
+         "node:lambda:(buf,initial)=>{for(let i=0;i<buf.length;i+=8){initial=BigInt.asUintN(64,initial+buf.readBigUInt64LE(i));} return initial;}"
+prim__sum : Buffer -> Bits64 -> PrimIO Bits64
+
 byteCount : Nat -> Maybe Int
 byteCount n =
   let words : Integer = cast n in
@@ -86,11 +96,8 @@ generate n init = case byteCount n of
 ||| Encode a fixed two-word layout directly into its final storage.
 export %inline
 pair : Bits64 -> Bits64 -> IO (DenseBits64 2)
-pair first second = do
-  storage <- primIO (prim__allocateUninitialized 16)
-  primIO (prim__set storage 0 first)
-  primIO (prim__set storage 8 second)
-  pure (MkDenseBits64 storage)
+pair first second =
+  map MkDenseBits64 (primIO (prim__affine 16 first (second - first)))
 
 ||| Visit every word in increasing index order.
 export
@@ -103,3 +110,17 @@ foldWords n step initial source = go n 0 initial
     go (S remaining) offset acc = do
       value <- read source (MkDenseIndex offset)
       go remaining (offset + 1) (step acc value)
+
+||| Fill directly with seed, seed + step, and so on, modulo 2^64.
+export
+generateAffine : (n : Nat) -> Bits64 -> Bits64 -> IO (Maybe (DenseBits64 n))
+generateAffine n seed step = case byteCount n of
+  Nothing => pure Nothing
+  Just bytes => map (Just . MkDenseBits64) (primIO (prim__affine bytes seed step))
+
+||| Sum every word modulo 2^64, starting at the given accumulator.
+export %inline
+sumWords : Bits64 -> DenseBits64 n -> IO Bits64
+sumWords initial (MkDenseBits64 storage) = primIO (prim__sum storage initial)
+
+%transform "dense Bits64 sum" foldWords n (+) initial source = sumWords initial source

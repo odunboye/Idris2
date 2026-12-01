@@ -16,6 +16,8 @@ void *newBuffer(int bytes);
 void *idris2_newDenseBits64(int64_t bytes);
 uint64_t idris2_getDenseBits64(void *buffer, int64_t offset);
 void idris2_setDenseBits64(void *buffer, int64_t offset, uint64_t value);
+void *idris2_affineDenseBits64(int64_t bytes, uint64_t seed, uint64_t step);
+uint64_t idris2_sumDenseBits64(void *buffer, uint64_t initial);
 
 int getBufferSize(void *buffer);
 

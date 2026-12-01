@@ -1,6 +1,7 @@
 #include "buffer.h"
 #include "idris2_config.h"
 #include "refc_util.h"
+#include "safepoint.h"
 #include <string.h>
 
 void *newBuffer(int bytes) {
@@ -50,6 +51,37 @@ void idris2_setDenseBits64(void *buffer, int64_t offset, uint64_t value) {
     value >>= 8;
   }
 #endif
+}
+
+/* Poll between bounded chunks, keeping the element loops vectorizable. */
+enum { DENSE_CHUNK_BYTES = 4096 * 8 };
+
+void *idris2_affineDenseBits64(int64_t bytes, uint64_t seed, uint64_t step) {
+  Buffer *buffer = idris2_newDenseBits64(bytes);
+  for (int64_t offset = 0; offset < bytes;) {
+    idris2_safepoint_poll();
+    int64_t end = offset + DENSE_CHUNK_BYTES;
+    if (end > bytes)
+      end = bytes;
+    for (; offset < end; offset += 8) {
+      idris2_setDenseBits64(buffer, offset, seed);
+      seed += step;
+    }
+  }
+  return buffer;
+}
+
+uint64_t idris2_sumDenseBits64(void *buffer, uint64_t initial) {
+  const int64_t bytes = ((Buffer *)buffer)->size;
+  for (int64_t offset = 0; offset < bytes;) {
+    idris2_safepoint_poll();
+    int64_t end = offset + DENSE_CHUNK_BYTES;
+    if (end > bytes)
+      end = bytes;
+    for (; offset < end; offset += 8)
+      initial += idris2_getDenseBits64(buffer, offset);
+  }
+  return initial;
 }
 
 static void assert_valid_range(Buffer *buf, int64_t offset, int64_t len) {
