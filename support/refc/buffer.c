@@ -17,6 +17,41 @@ void *newBuffer(int bytes) {
   return (void *)buf;
 }
 
+void *idris2_newDenseBits64(int64_t bytes) {
+  IDRIS2_REFC_VERIFY(bytes >= 0 && bytes <= INT32_MAX &&
+                         (uint64_t)bytes <= SIZE_MAX - sizeof(Buffer),
+                     "invalid dense buffer size");
+  Buffer *buffer = IDRIS2_MALLOC(sizeof(Buffer) + (size_t)bytes);
+  IDRIS2_REFC_VERIFY(buffer != NULL, "dense buffer allocation failed");
+  buffer->size = (int)bytes;
+  return buffer;
+}
+
+uint64_t idris2_getDenseBits64(void *buffer, int64_t offset) {
+  const char *data = ((Buffer *)buffer)->data + offset;
+  uint64_t value;
+#if defined(__BYTE_ORDER__) && __BYTE_ORDER__ == __ORDER_LITTLE_ENDIAN__
+  memcpy(&value, data, sizeof(value));
+#else
+  value = 0;
+  for (int i = 0; i < 8; ++i)
+    value |= (uint64_t)(uint8_t)data[i] << (8 * i);
+#endif
+  return value;
+}
+
+void idris2_setDenseBits64(void *buffer, int64_t offset, uint64_t value) {
+  char *data = ((Buffer *)buffer)->data + offset;
+#if defined(__BYTE_ORDER__) && __BYTE_ORDER__ == __ORDER_LITTLE_ENDIAN__
+  memcpy(data, &value, sizeof(value));
+#else
+  for (int i = 0; i < 8; ++i) {
+    data[i] = (char)(uint8_t)value;
+    value >>= 8;
+  }
+#endif
+}
+
 static void assert_valid_range(Buffer *buf, int64_t offset, int64_t len) {
   IDRIS2_REFC_VERIFY(offset >= 0, "offset (%lld) < 0", (long long)offset);
   IDRIS2_REFC_VERIFY(len >= 0, "len (%lld) < 0", (long long)len);
