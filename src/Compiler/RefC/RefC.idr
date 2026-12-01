@@ -1831,11 +1831,13 @@ additionalFFIStub name argTypes retType =
 
 -- Only emit a scalar worker after all paths have been checked. The boxed
 -- wrapper remains the public ABI, including for closures and indirect calls.
-data ScalarRep = Number PrimType | Predicate
+data ScalarRep = Number PrimType | Predicate | BorrowedBuffer | ErasedWorld
 
 Eq ScalarRep where
     Number a == Number b = a == b
     Predicate == Predicate = True
+    BorrowedBuffer == BorrowedBuffer = True
+    ErasedWorld == ErasedWorld = True
     _ == _ = False
 
 nativeType : PrimType -> Maybe String
@@ -1855,6 +1857,8 @@ nativeType _ = Nothing
 scalarType : ScalarRep -> Maybe String
 scalarType (Number ty) = nativeType ty
 scalarType Predicate = Just "int"
+scalarType BorrowedBuffer = Just "void *"
+scalarType ErasedWorld = Just "void *"
 
 scalarConstant : Constant -> Maybe (ScalarRep, String)
 scalarConstant c = do
@@ -1991,15 +1995,22 @@ scalarPlan comparisons workers self params ty env (AOp _ Nothing op [x, y]) =
             Just (scalarValue (Number operand) expr)
 scalarPlan comparisons workers self params ty env (AAppName _ Nothing name args) =
     if name == self && length args == length params then do
-        values <- traverse (scalarOperand env ty) args
-        ct <- nativeType ty
+        values <- traverse (\(i, arg) => do
+            expected <- lookup i env
+            (actual, value) <- scalarLocal env arg
+            ct <- scalarType expected
+            let canChange = case expected of
+                    Number _ => True
+                    _ => False
+            if actual == expected && (canChange || arg == ALocal i)
+                then Just (i, ct, value)
+                else Nothing) (zip params args)
         let worker = "__idris2_refc_scalar_" ++ cName self
         Just $ MkScalarPlan (Number ty) $ \dest => case dest of
-            Just target => ["\{target} = \{worker}(\{showSep ", " values});"]
+            Just target => ["\{target} = \{worker}(\{showSep ", " (map (\(_, _, v) => v) values)});"]
             Nothing =>
-                let zipped = zip params values in
-                map (\(i, v) => "\{ct} next_\{show i} = \{v};") zipped ++
-                map (\(i, _) => "\{varName (ALocal i)} = next_\{show i};") zipped ++ ["continue;"]
+                map (\(i, ct, v) => "\{ct} next_\{show i} = \{v};") values ++
+                map (\(i, _, _) => "\{varName (ALocal i)} = next_\{show i};") values ++ ["continue;"]
     else
         let native = do
                 (operand, arity) <- lookup name workers
@@ -2015,6 +2026,29 @@ scalarPlan comparisons workers self params ty env (AAppName _ Nothing name args)
                     Just (scalarValue Predicate "(\{left} \{symbol} \{right})")
                 _ => Nothing in
             comparison <|> native
+scalarPlan _ workers _ _ _
+    env (AExtPrim _ Nothing (DN "refcFixedSchemaScalar" worker)
+                   (buffer :: offset :: fallback :: world :: captures)) = do
+    (BorrowedBuffer, bytes) <- scalarLocal env buffer | _ => Nothing
+    case world of
+         ANull => Just ()
+         _ => do
+             (ErasedWorld, _) <- scalarLocal env world | _ => Nothing
+             Just ()
+    start <- scalarOperand env IntType offset
+    otherwise <- scalarOperand env Bits64Type fallback
+    scalars <- traverse (scalarOperand env Bits64Type) captures
+    if lookup worker workers /= Just (Bits64Type, length captures + 2) then Nothing else
+        Just $ MkScalarPlan (Number Bits64Type) $ \dest =>
+            let output = maybe ("return " ++) (\out => ((out ++ " = ") ++)) dest
+                call = "__idris2_refc_scalar_\{cName worker}(\{showSep ", " (scalars ++ ["first", "second"])})" in
+            ["if (idris2_fixedBufferFits(\{bytes}, \{start}, 16)) {",
+             "    uint64_t first = idris2_getDenseBits64(\{bytes}, \{start});",
+             "    uint64_t second = idris2_getDenseBits64(\{bytes}, \{start} + 8);",
+             "    \{output call};",
+             "} else {",
+             "    \{output otherwise};",
+             "}"]
 scalarPlan comparisons workers self params ty env (ALet _ i value body) = do
     v <- scalarPlan comparisons workers self params ty env value
     ct <- scalarType v.rep
@@ -2057,6 +2091,10 @@ scalarEvidence comparisons workers ty param (AOp _ Nothing op [a, b]) =
 scalarEvidence comparisons workers ty param (AAppName _ Nothing name args) =
     elem (ALocal param) args &&
     (map fst (lookup name comparisons) == Just ty || lookup name workers == Just (ty, length args))
+scalarEvidence _ _ ty param
+    (AExtPrim _ Nothing (DN "refcFixedSchemaScalar" _) (_ :: offset :: fallback :: _ :: captures)) =
+    (ty == IntType && ALocal param == offset) ||
+    (ty == Bits64Type && elem (ALocal param) (fallback :: captures))
 scalarEvidence comparisons workers ty param (AConstCase _ sc alts def) =
     any (\(MkAConstAlt c body) =>
         (sc == ALocal param && primType c == Just ty) ||
@@ -2288,6 +2326,41 @@ scalarWorkerSignatures defs plans = fromList $ mapMaybe (\(name, def) => case de
     MkAFun args _ => map (\(ty, _, _) => (name, (ty, length args))) (lookup name plans)
     _ => Nothing) defs
 
+schemaLoopInputs : ANF -> List (AVar, AVar, AVar)
+schemaLoopInputs (AExtPrim _ Nothing (DN "refcFixedSchemaScalar" _)
+    (buffer :: offset :: _ :: world :: _)) = [(buffer, offset, world)]
+schemaLoopInputs (ALet _ _ value body) = schemaLoopInputs value ++ schemaLoopInputs body
+schemaLoopInputs (AConstCase _ _ alts def) =
+    concatMap (\(MkAConstAlt _ body) => schemaLoopInputs body) alts ++
+    maybe [] schemaLoopInputs def
+schemaLoopInputs _ = []
+
+schemaLoopPlan : SortedMap Name (PrimType, String) -> SortedMap Name (PrimType, Nat) ->
+                 Name -> ANFDef -> Maybe (List ScalarRep, ScalarPlan)
+schemaLoopPlan comparisons workers name (MkAFun args body) = do
+    let inputs = schemaLoopInputs body
+    if null inputs || length args > MaxExtractFunArgs ||
+       not (hasSelfTail name (length args) False body) then Nothing else do
+        let classify : Int -> Maybe ScalarRep
+            classify arg =
+                if any (\(buffer, _, _) => buffer == ALocal arg) inputs then Just BorrowedBuffer
+                else if any (\(_, _, world) => world == ALocal arg) inputs then Just ErasedWorld
+                else if scalarEvidence comparisons workers Bits64Type arg body then Just (Number Bits64Type)
+                else if scalarEvidence comparisons workers IntType arg body then Just (Number IntType)
+                else Nothing
+        reps <- traverse classify args
+        plan <- scalarPlan comparisons workers name args Bits64Type (fromList (zip args reps)) body
+        if plan.rep == Number Bits64Type then Just (reps, plan) else Nothing
+schemaLoopPlan _ _ _ _ = Nothing
+
+selectScalarPlan : List Int -> Maybe (PrimType, String, ScalarPlan) ->
+                   Maybe (List ScalarRep, ScalarPlan) ->
+                   Maybe (PrimType, String, ScalarPlan, List ScalarRep)
+selectScalarPlan args (Just (ty, ct, plan)) _ =
+    Just (ty, ct, plan, map (const (Number ty)) args)
+selectScalarPlan _ Nothing (Just (reps, plan)) = Just (Bits64Type, "uint64_t", plan, reps)
+selectScalarPlan _ Nothing Nothing = Nothing
+
 createCFunctions : {auto c : Ref Ctxt Defs}
                 -> {auto a : Ref ArgCounter Nat}
                 -> {auto _ : Ref ConstDef (SortedMap Constant ConstDef)}
@@ -2300,6 +2373,7 @@ createCFunctions : {auto c : Ref Ctxt Defs}
                 -> {default [] additionalFFILangs : List String}
                 -> {default False internalWorker : Bool}
                 -> SortedMap Name (PrimType, String, ScalarPlan)
+                -> SortedMap Name (List ScalarRep, ScalarPlan)
                 -> SortedMap Name (PrimType, Nat)
                 -> SortedMap Name (PrimType, String)
                 -> SortedMap Name Bits64
@@ -2308,7 +2382,7 @@ createCFunctions : {auto c : Ref Ctxt Defs}
                 -> Name
                 -> ANFDef
                 -> Core ()
-createCFunctions {internalWorker} scalarPlans scalarWorkers comparisons producers consumers directReturns n (MkAFun args anf) = do
+createCFunctions {internalWorker} scalarPlans schemaPlans scalarWorkers comparisons producers consumers directReturns n (MkAFun args anf) = do
     let nargs = length args
     fullName <- getFullName n
     let linkage = if internalWorker then "static " else ""
@@ -2318,7 +2392,7 @@ createCFunctions {internalWorker} scalarPlans scalarWorkers comparisons producer
                else ("\n(\n" ++ (showSep "\n" $ addCommaToList (map (\i =>  "  Value * var_" ++ (show i)) args))) ++ "\n)")
     update FunctionDefinitions $ \otherDefs => (fn ++ ";\n") :: otherDefs
 
-    let scalar = lookup fullName scalarPlans
+    let scalar = selectScalarPlan args (lookup fullName scalarPlans) (lookup fullName schemaPlans)
     case (repeatAppend comparisons fullName args anf, scalar) of
         (Just (count, piece, acc), _) => do
             emit EmptyFC fn
@@ -2330,9 +2404,9 @@ createCFunctions {internalWorker} scalarPlans scalarWorkers comparisons producer
             emit EmptyFC "return idris2_repeatStringAppend(count, \{varName (ALocal piece)}, \{varName (ALocal acc)});"
             decreaseIndentation
             emit EmptyFC "}\n"
-        (_, Just (ty, ct, plan)) => do
+        (_, Just (ty, ct, plan, reps)) => do
             let worker = "__idris2_refc_scalar_" ++ cName fullName
-            let nativeArgs = map (\i => ct ++ " " ++ varName (ALocal i)) args
+            let nativeArgs = map (\(i, rep) => fromMaybe ct (scalarType rep) ++ " " ++ varName (ALocal i)) (zip args reps)
             let unboxedArgs = map (\i => "scalar_" ++ show i) args
             let signature = "static \{ct} \{worker}(\{showSep ", " nativeArgs})"
             update FunctionDefinitions $ \decls => (signature ++ ";") :: decls
@@ -2345,11 +2419,22 @@ createCFunctions {internalWorker} scalarPlans scalarWorkers comparisons producer
             emit EmptyFC fn
             emit EmptyFC "{"
             increaseIndentation
-            traverse_ (\(i, tmp) => emit EmptyFC
-                "\{ct} \{tmp} = idris2_vp_to_\{cPrimType ty}(\{varName (ALocal i)});")
-                (zip args unboxedArgs)
-            removeVars (map (varName . ALocal) args)
-            emit EmptyFC "return (Value*)idris2_mk\{cPrimType ty}(\{worker}(\{showSep ", " unboxedArgs}));"
+            traverse_ (\(i, tmp, rep) => do
+                let value = varName (ALocal i)
+                let rhs : String
+                    rhs = case rep of
+                        BorrowedBuffer => "((Value_Buffer *)\{value})->buffer"
+                        ErasedWorld => "NULL"
+                        Number type => "idris2_vp_to_\{cPrimType type}(\{value})"
+                        Predicate => "idris2_extractInt(\{value})"
+                emit EmptyFC "\{fromMaybe ct (scalarType rep)} \{tmp} = \{rhs};")
+                (zipWith (\(i, tmp), rep => (i, tmp, rep)) (zip args unboxedArgs) reps)
+            let (borrowed, owned) = partition (\(_, rep) => rep == BorrowedBuffer) (zip args reps)
+            removeVars (map (varName . ALocal . fst) owned)
+            emit EmptyFC "\{ct} result = \{worker}(\{showSep ", " unboxedArgs});"
+            -- The boxed owner keeps each raw buffer alive across all polls.
+            removeVars (map (varName . ALocal . fst) borrowed)
+            emit EmptyFC "return (Value*)idris2_mk\{cPrimType ty}(result);"
             decreaseIndentation
             emit EmptyFC "}\n"
         (_, Nothing) => case bits64Fold comparisons scalarWorkers fullName args anf of
@@ -2465,17 +2550,17 @@ createCFunctions {internalWorker} scalarPlans scalarWorkers comparisons producer
         pure ()
 
 
-createCFunctions scalarPlans scalarWorkers comparisons producers consumers directReturns n (MkACon Nothing _ _) = do
+createCFunctions scalarPlans schemaPlans scalarWorkers comparisons producers consumers directReturns n (MkACon Nothing _ _) = do
   let n' = cName n
   update FunctionDefinitions $ \otherDefs => "char const idris2_constr_\{n'}[];" :: otherDefs
   emit EmptyFC "char const idris2_constr_\{n'}[] = \{cStringQuoted $ show n};"
   pure ()
 
-createCFunctions scalarPlans scalarWorkers comparisons producers consumers directReturns n (MkACon tag arity nt) = do
+createCFunctions scalarPlans schemaPlans scalarWorkers comparisons producers consumers directReturns n (MkACon tag arity nt) = do
   emit EmptyFC $ ( "// \{show n} Constructor tag " ++ show tag ++ " arity " ++ show arity) -- Nothing to compile here
 
 
-createCFunctions scalarPlans scalarWorkers comparisons producers consumers directReturns n (MkAForeign ccs fargs ret) = do
+createCFunctions scalarPlans schemaPlans scalarWorkers comparisons producers consumers directReturns n (MkAForeign ccs fargs ret) = do
   -- Collect CFStruct types for struct descriptor codegen (always).
   let allStructs = foldl (\m, ft => mergeWith const m (collectCFStructs ft))
                          empty (ret :: fargs)
@@ -2602,7 +2687,7 @@ createCFunctions scalarPlans scalarWorkers comparisons producers consumers direc
        in Just (var, args, result, hw)
     callbackArg _ = Nothing
 
-createCFunctions scalarPlans scalarWorkers comparisons producers consumers directReturns n (MkAError exp) = throw $ InternalError "[refc] Error with expression: \{show exp}"
+createCFunctions scalarPlans schemaPlans scalarWorkers comparisons producers consumers directReturns n (MkAError exp) = throw $ InternalError "[refc] Error with expression: \{show exp}"
 -- not really total but this way this internal error does not contaminate everything else
 
 
@@ -3197,9 +3282,13 @@ generateCSourceFile originalDefs outn =
                     then Just (n, length args) else Nothing
              _ => Nothing) scalarDefs
      let emitted = if withMain then specializeFixedSchemas additionalFFILangs scalarWorkers defs else defs
-     traverse_ (uncurry $ createCFunctions {additionalFFILangs} scalarPlans scalarWorkers comparisons producers consumers directReturns) emitted
+     mixedPlans <- traverse (\(n, d) => do
+         full <- getFullName n
+         pure (map (full,) (schemaLoopPlan comparisons scalarWorkers full d))) emitted
+     let schemaPlans = SortedMap.fromList (catMaybes mixedPlans)
+     traverse_ (uncurry $ createCFunctions {additionalFFILangs} scalarPlans schemaPlans scalarWorkers comparisons producers consumers directReturns) emitted
      traverse_ (uncurry $ createCFunctions {additionalFFILangs, internalWorker = True}
-                 scalarPlans scalarWorkers comparisons producers consumers directReturns) workers
+                 scalarPlans schemaPlans scalarWorkers comparisons producers consumers directReturns) workers
      emitCallbackCode
      -- Wave 7, Item 5: warn when CFFun callbacks were collected but libffi is
      -- absent.  The generated idris2_make_cb_* stubs compile cleanly but call

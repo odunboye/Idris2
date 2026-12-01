@@ -7,6 +7,8 @@ cp Main.idr build/src/
 idris2_no_clean --source-dir build/src --cg refc -o frame_header build/src/Main.idr
 grep -q 'idris2_decodeFixedTwoWords(' build/exec/frame_header.c
 grep -q 'uint64_t schema_first_' build/exec/frame_header.c
+grep -Eq 'static uint64_t __idris2_refc_scalar_Main_checksumLoop\([^)]*void \*' build/exec/frame_header.c
+grep -Eq 'static uint64_t __idris2_refc_scalar_Main_packedLoop\([^)]*void \*' build/exec/frame_header.c
 grep -q 'idris2_newConstructor(4,' build/exec/frame_header.c
 awk '
   /^Value \*Main_checksumRecord$/ { candidate = 1; next }

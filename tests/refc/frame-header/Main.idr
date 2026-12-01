@@ -69,6 +69,25 @@ frameChecksum buffer initial =
     (\v, f, p, s => initial + cast v + cast f + cast p + s)
 
 %noinline
+checksumLoop : Bits64 -> Buffer -> Bits64 -> IO Bits64
+checksumLoop n buffer initial =
+  if n == 0 then pure initial else do
+    next <- decodeWith buffer initial
+      (\v, f, p, s => initial + cast v + cast f + cast p + s)
+    checksumLoop (n - 1) buffer next
+
+%inline
+packedSum : Decoder Main.packedSchema Bits64
+packedSum = %runElab specialise packedSchema
+
+%noinline
+packedLoop : Bits64 -> Buffer -> Int -> Bits64 -> IO Bits64
+packedLoop n buffer offset initial =
+  if n == 0 then pure initial else do
+    next <- packedSum buffer offset initial (\a, b, c => initial + a + b + c)
+    packedLoop (n - 1) buffer (offset + 1) next
+
+%noinline
 checksumRecord : Buffer -> Bits64 -> IO Bits64
 checksumRecord buffer initial = do
   Just header <- decode buffer | Nothing => pure initial
@@ -108,6 +127,11 @@ testSchema = do
   Just short <- newBuffer 15 | Nothing => putStrLn "allocation failed"
   printLn !(frameChecksum short seed)
   printLn (!(frameChecksum short seed) == !(checksumRecord short seed))
+  printLn !(checksumLoop 0 exact seed)
+  printLn !(checksumLoop 3 exact seed)
+  printLn !(checksumLoop 3 short seed)
+  printLn !(checksumLoop 1 exact seed)
+  printLn !(packedLoop 3 buffer 1 seed)
 
 main : IO ()
 main = testHeader >> testSchema
