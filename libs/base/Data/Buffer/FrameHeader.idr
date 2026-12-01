@@ -18,10 +18,9 @@ record FrameHeader where
   payloadBytes : Bits32
   streamId : Bits64
 
-%foreign "scheme:blodwen-buffer-getbits64le"
-         "RefC:idris2_getDenseBits64"
-         "node:lambda:(buffer,offset)=>buffer.readBigUInt64LE(offset)"
+%noinline
 prim__getWord : Buffer -> Int -> PrimIO Bits64
+prim__getWord buffer offset world = unsafeReadField buffer offset 8 world
 
 ||| Read the header at the start of the buffer. Following payload bytes are
 ||| permitted. The two fixed-width loads fit after a single extent check.

@@ -26,40 +26,52 @@ export %inline
 index : DenseBits64 n -> Fin n -> DenseIndex n
 index _ i = MkDenseIndex (cast (finToNat i))
 
-%foreign "scheme:blodwen-buffer-getbits64"
-         "RefC:idris2_getDenseBits64"
-         "node:lambda:(buf,offset)=>buf.readBigUInt64LE(offset)"
+%noinline
 prim__get : Buffer -> Int -> PrimIO Bits64
+prim__get storage offset world = toPrim (getBits64 storage offset) world
 
 export %inline
 read : DenseBits64 n -> DenseIndex n -> IO Bits64
 read (MkDenseBits64 storage) (MkDenseIndex i) =
   primIO (prim__get storage (i * 8))
 
-%foreign "scheme:blodwen-buffer-generatebits64"
-         "RefC:idris2_generateDenseBits64"
-         "node:lambda:(size,f)=>{const b=Buffer.allocUnsafe(size);for(let i=0;i<size;i+=8)b.writeBigUInt64LE(f(BigInt(i/8)),i);return b;}"
+fillWords : Nat -> Buffer -> Int -> (Int -> Bits64) -> IO ()
+fillWords Z _ _ _ = pure ()
+fillWords (S n) storage i produce = do
+  setBits64 storage (i * 8) (produce i)
+  fillWords n storage (i + 1) produce
+
+readWords : Nat -> Buffer -> Int -> (Bits64 -> Bits64 -> Bits64) -> Bits64 -> IO Bits64
+readWords Z _ _ _ acc = pure acc
+readWords (S n) storage offset step acc = do
+  value <- fromPrim (prim__get storage offset)
+  readWords n storage (offset + 8) step (step acc value)
+
+%noinline
 prim__generate : Int -> (Int -> Bits64) -> PrimIO Buffer
+prim__generate bytes produce = toPrim $ do
+  Just storage <- newBuffer bytes | Nothing => assert_total (idris_crash "dense buffer allocation failed")
+  fillWords (cast (bytes `div` 8)) storage 0 produce
+  pure storage
 
-%foreign "scheme:blodwen-buffer-foldbits64"
-         "RefC:idris2_foldDenseBits64"
-         "node:lambda:(b,f,acc)=>{for(let i=0;i<b.length;i+=8)acc=f(acc)(b.readBigUInt64LE(i));return acc;}"
+%noinline
 prim__fold : Buffer -> (Bits64 -> Bits64 -> Bits64) -> Bits64 -> PrimIO Bits64
+prim__fold storage step initial = toPrim $ do
+  bytes <- rawSize storage
+  readWords (cast (bytes `div` 8)) storage 0 step initial
 
-%foreign "scheme:blodwen-buffer-quadraticbits64"
-         "RefC:idris2_quadraticDenseBits64"
-         "node:lambda:(size,seed)=>{const b=Buffer.allocUnsafe(size);for(let i=0;i<size;i+=8){const j=BigInt(i/8);b.writeBigUInt64LE(BigInt.asUintN(64,seed+j*j),i);}return b;}"
+%noinline
 prim__quadratic : Int -> Bits64 -> PrimIO Buffer
+prim__quadratic bytes seed world = prim__generate bytes (\i =>
+  let j : Bits64 = cast i in seed + j * j) world
 
-%foreign "scheme:blodwen-buffer-affinebits64"
-         "RefC:idris2_affineDenseBits64"
-         "node:lambda:(size,seed,step)=>{const b=Buffer.allocUnsafe(size); for(let i=0;i<size;i+=8){b.writeBigUInt64LE(seed,i); seed=BigInt.asUintN(64,seed+step);} return b;}"
+%noinline
 prim__affine : Int -> Bits64 -> Bits64 -> PrimIO Buffer
+prim__affine bytes seed step world = prim__generate bytes (\i => seed + cast i * step) world
 
-%foreign "scheme:blodwen-buffer-sumbits64"
-         "RefC:idris2_sumDenseBits64"
-         "node:lambda:(buf,initial)=>{for(let i=0;i<buf.length;i+=8){initial=BigInt.asUintN(64,initial+buf.readBigUInt64LE(i));} return initial;}"
+%noinline
 prim__sum : Buffer -> Bits64 -> PrimIO Bits64
+prim__sum storage initial world = prim__fold storage (+) initial world
 
 byteCount : Nat -> Maybe Int
 byteCount n =

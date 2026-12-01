@@ -26,6 +26,9 @@ uint64_t idris2_foldDenseBits64(void *buffer, void *callback, uint64_t initial);
 int getBufferSize(void *buffer);
 void *idris2_decodeFixedTwoWords(void *type, void *buffer, int64_t offset,
                                 void *callback, void *fallback);
+/* The portable Idris entry erases its result type before RefC lowering. */
+#define idris2_decodeFixedTwoWordsValue(buffer, offset, callback, fallback) \
+  idris2_decodeFixedTwoWords(NULL, buffer, offset, callback, fallback)
 uint8_t idris2_fixedBufferFits(void *buffer, int64_t offset, int64_t width);
 uint64_t idris2_getFixedBufferField(void *buffer, int64_t offset, int64_t width);
 

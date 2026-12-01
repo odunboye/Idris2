@@ -3118,6 +3118,79 @@ specializeKnownFolds True comparisons defs = do
 denseWordName : String -> Name
 denseWordName name = NS (mkNamespace "Data.Buffer.DenseBits64") (UN (Basic name))
 
+-- The shared library defines the portable entries. RefC selects native
+-- implementations only when their argument and result ABIs still match.
+nativeBufferBindings : List (Name, String, List CFType, CFType)
+nativeBufferBindings =
+    [dense "prim__get" "idris2_getDenseBits64" [CFBuffer, CFInt] CFUnsigned64,
+     dense "prim__generate" "idris2_generateDenseBits64"
+         [CFInt, CFFun CFInt CFUnsigned64] CFBuffer,
+     dense "prim__fold" "idris2_foldDenseBits64"
+         [CFBuffer, CFFun CFUnsigned64 (CFFun CFUnsigned64 CFUnsigned64), CFUnsigned64] CFUnsigned64,
+     dense "prim__quadratic" "idris2_quadraticDenseBits64" [CFInt, CFUnsigned64] CFBuffer,
+     dense "prim__affine" "idris2_affineDenseBits64" [CFInt, CFUnsigned64, CFUnsigned64] CFBuffer,
+     dense "prim__sum" "idris2_sumDenseBits64" [CFBuffer, CFUnsigned64] CFUnsigned64,
+     schema "prim__fits" "idris2_fixedBufferFits" [CFBuffer, CFInt, CFInt] CFUnsigned8,
+     schema "unsafeReadField" "idris2_getFixedBufferField" [CFBuffer, CFInt, CFInt] CFUnsigned64,
+     schema "prim__two" "idris2_decodeFixedTwoWords"
+         [CFUser (UN (Basic "Type")) [], CFBuffer, CFInt,
+          CFFun CFUnsigned64 (CFFun CFUnsigned64 result), result] result,
+     binding "Data.Buffer.FrameHeader" "prim__getWord" "idris2_getDenseBits64"
+         [CFBuffer, CFInt] CFUnsigned64]
+  where
+    binding : String -> String -> String -> List CFType -> CFType -> (Name, String, List CFType, CFType)
+    binding ns entry symbol args ret =
+        (NS (mkNamespace ns) (UN (Basic entry)), symbol, args ++ [CFWorld], CFIORes ret)
+
+    dense : String -> String -> List CFType -> CFType -> (Name, String, List CFType, CFType)
+    dense = binding "Data.Buffer.DenseBits64"
+
+    schema : String -> String -> List CFType -> CFType -> (Name, String, List CFType, CFType)
+    schema = binding "Data.Buffer.FixedSchema"
+
+    result : CFType
+    result = CFUser (NS (mkNamespace "Data.Buffer.FixedSchema") (UN (Basic "DecodeResult")))
+                [CFUser (UN (Basic "__")) []]
+
+sameBufferABI : CFType -> CFType -> Bool
+sameBufferABI CFBuffer CFBuffer = True
+sameBufferABI CFInt CFInt = True
+sameBufferABI CFUnsigned8 CFUnsigned8 = True
+sameBufferABI CFUnsigned64 CFUnsigned64 = True
+sameBufferABI CFWorld CFWorld = True
+sameBufferABI (CFIORes a) (CFIORes b) = sameBufferABI a b
+sameBufferABI (CFFun a r) (CFFun b s) = sameBufferABI a b && sameBufferABI r s
+sameBufferABI (CFUser n []) (CFUser m []) = n == m
+sameBufferABI (CFUser n [a]) (CFUser m [b]) = n == m && sameBufferABI a b
+sameBufferABI _ _ = False
+
+selectNativeBufferBindings : {auto c : Ref Ctxt Defs} ->
+                             List (Name, ANFDef) -> Core (List (Name, ANFDef))
+selectNativeBufferBindings defs = traverse select defs where
+    bindings : SortedMap Name (String, List CFType, CFType)
+    bindings = SortedMap.fromList (map (\(n, symbol, args, ret) => (n, symbol, args, ret))
+                                        nativeBufferBindings)
+
+    select : (Name, ANFDef) -> Core (Name, ANFDef)
+    select original@(name, MkAFun args _) = do
+        Just (symbol, expectedArgs, expectedRet) <- pure (SortedMap.lookup name bindings)
+            | Nothing => pure original
+        Just def <- lookupCtxtExact name (gamma !(get Ctxt)) | Nothing => pure original
+        Just (args', ret) <- catch (Just <$> foreignTypes (type def)) (\_ => pure Nothing)
+            | Nothing => pure original
+        if length args' /= length expectedArgs ||
+           not (all id (zipWith sameBufferABI args' expectedArgs) && sameBufferABI ret expectedRet)
+            then pure original
+            else if length args == length args'
+                then pure (name, MkAForeign ["RefC:" ++ symbol] args' ret)
+                else case args' of
+                    CFUser (UN (Basic "Type")) [] :: rest =>
+                        if symbol == "idris2_decodeFixedTwoWords" && length args == length rest
+                            then pure (name, MkAForeign ["RefC:idris2_decodeFixedTwoWordsValue"] rest ret)
+                            else pure original
+                    _ => pure original
+    select original = pure original
+
 -- After lifting, the callback has one index parameter and captures its
 -- seed (and optionally its stride). DenseIndex is represented by its Int.
 data DenseGenerator = UnitStep | CapturedStride Bool | Quadratic
@@ -3211,15 +3284,23 @@ specializeDenseGenerators defs =
 -- other uses can be called directly with the two native words.
 specializeFixedSchemaCalls : Name -> SortedMap Name (PrimType, Nat) -> ANF -> ANF
 specializeFixedSchemaCalls decoder workers = go where
+    lower : ANF -> Int -> Name -> List AVar -> FC -> Name -> AVar -> AVar ->
+            Int -> AVar -> AVar -> ANF
+    lower original local target captures fc name buffer offset callback fallback world =
+        let inputs = buffer :: offset :: fallback :: world :: captures in
+        if name == decoder && local == callback && not (elem (ALocal local) inputs) &&
+           not (elem ANull (buffer :: offset :: captures)) &&
+           lookup target workers == Just (Bits64Type, length captures + 2)
+            then AExtPrim fc Nothing (DN "refcFixedSchemaScalar" target) inputs
+            else original
+
     go : ANF -> ANF
     go original@(ALet _ local (AUnderApp _ target 2 captures)
         (AAppName fc Nothing name [ANull, buffer, offset, ALocal callback, fallback, world])) =
-        let args = buffer :: offset :: fallback :: world :: captures in
-        if name == decoder && local == callback && not (elem (ALocal local) args) &&
-           not (elem ANull (buffer :: offset :: captures)) &&
-           lookup target workers == Just (Bits64Type, length captures + 2)
-            then AExtPrim fc Nothing (DN "refcFixedSchemaScalar" target) args
-            else original
+        lower original local target captures fc name buffer offset callback fallback world
+    go original@(ALet _ local (AUnderApp _ target 2 captures)
+        (AAppName fc Nothing name [buffer, offset, ALocal callback, fallback, world])) =
+        lower original local target captures fc name buffer offset callback fallback world
     go (ALet fc local value body) = ALet fc local (go value) (go body)
     go (AConCase fc sc alts def) = AConCase fc sc
         (map (\(MkAConAlt n info tag args body) => MkAConAlt n info tag args (go body)) alts)
@@ -3233,15 +3314,24 @@ specializeFixedSchemas : List String -> SortedMap Name (PrimType, Nat) ->
 specializeFixedSchemas languages workers defs =
     let decoder = NS (mkNamespace "Data.Buffer.FixedSchema") (UN (Basic "prim__two")) in
     case SortedMap.lookup decoder (SortedMap.fromList defs) of
-        Just (MkAForeign ccs [_, CFBuffer, CFInt,
-                            CFFun CFUnsigned64 (CFFun CFUnsigned64 (CFUser _ _)),
-                            CFUser _ _, CFWorld] (CFIORes (CFUser _ _))) =>
-            case parseCC (languages ++ ["RefC", "C"]) ccs of
-                Just ("RefC", ["idris2_decodeFixedTwoWords"]) => map (\(name, def) => case def of
-                    MkAFun args body => (name, MkAFun args (specializeFixedSchemaCalls decoder workers body))
-                    _ => (name, def)) defs
+        Just (MkAForeign ccs args (CFIORes (CFUser _ _))) =>
+            case (parseCC (languages ++ ["RefC", "C"]) ccs, args) of
+                (Just ("RefC", ["idris2_decodeFixedTwoWords"]), _ :: rest) =>
+                    if decoderABI rest then rewriteDefs decoder else defs
+                (Just ("RefC", ["idris2_decodeFixedTwoWordsValue"]), _) =>
+                    if decoderABI args then rewriteDefs decoder else defs
                 _ => defs
         _ => defs
+  where
+    decoderABI : List CFType -> Bool
+    decoderABI [CFBuffer, CFInt, CFFun CFUnsigned64 (CFFun CFUnsigned64 (CFUser _ _)),
+                CFUser _ _, CFWorld] = True
+    decoderABI _ = False
+
+    rewriteDefs : Name -> List (Name, ANFDef)
+    rewriteDefs decoder = map (\(name, def) => case def of
+        MkAFun args body => (name, MkAFun args (specializeFixedSchemaCalls decoder workers body))
+        _ => (name, def)) defs
 
 export
 generateCSourceFile : {auto c : Ref Ctxt Defs}
@@ -3259,8 +3349,9 @@ generateCSourceFile originalDefs outn =
      _ <- newRef IndentLevel 0
      _ <- newRef StructDecls (the (SortedMap String (List (String, CFType))) empty)
      _ <- newRef CallbackDecls (the (SortedMap String (List CFType, CFType, Bool)) empty)
+     selected <- selectNativeBufferBindings originalDefs
      let denseDefs : List (Name, ANFDef) =
-         if withMain then specializeDenseGenerators originalDefs else originalDefs
+         if withMain then specializeDenseGenerators selected else selected
      let simplified = map (\(name, def) => (name, removeTemporaryConstructors def)) denseDefs
      let comparisons = fromList $ mapMaybe (\(n, d) => map (\pair => (n, pair)) (comparisonBody d)) simplified
      (knownDefs, foldWorkers) <- specializeKnownFolds withMain comparisons simplified

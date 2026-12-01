@@ -39,39 +39,17 @@ sizeOf : List Field -> Nat
 sizeOf [] = 0
 sizeOf (f :: rest) = widthBytes f.width + sizeOf rest
 
-%foreign "scheme:blodwen-buffer-fixed-fits"
-         "RefC:idris2_fixedBufferFits"
-         "node:lambda:(b,o,w)=>o>=0&&o<=b.length&&w>=0&&w<=b.length-o?1:0"
-export
-prim__fits : Buffer -> Int -> Int -> Bits8
+export %noinline
+prim__fits : Buffer -> Int -> Int -> PrimIO Bits8
+prim__fits buffer offset width = toPrim $ do
+  size <- rawSize buffer
+  pure (if offset >= 0 && offset <= size && width >= 0 && width <= size - offset
+           then 1 else 0)
 
--- Used by generated code only after checking the entire schema span.
--- Width is one of ±1, ±2, ±4 or ±8, with a negative width for big endian.
-%foreign "scheme:blodwen-buffer-fixed-field"
-         "RefC:idris2_getFixedBufferField"
-         "node:lambda:(b,o,w)=>{const n=Math.abs(w);if(n===8)return w<0?b.readBigUInt64BE(o):b.readBigUInt64LE(o);return BigInt(w<0?b.readUIntBE(o,n):b.readUIntLE(o,n));}"
-export
-unsafeReadField : Buffer -> Int -> Int -> PrimIO Bits64
-
--- Preserve the same Idris value across the FFI. The native helper only
+-- Preserve the Idris value across the RefC call. The native helper only
 -- transfers the fallback or applies the success continuation.
 data DecodeResult : Type -> Type where
   Finished : a -> DecodeResult a
-
-%foreign "scheme:blodwen-buffer-fixed-two"
-         "RefC:idris2_decodeFixedTwoWords"
-         "node:lambda:(_,b,o,k,f)=>{if(o<0||o>b.length||16>b.length-o)return f;const first=b.readBigUInt64LE(o),second=b.readBigUInt64LE(o+8);return k(first)(second);}"
-prim__two : {0 a : Type} -> Buffer -> Int ->
-            (Bits64 -> Bits64 -> DecodeResult a) ->
-            DecodeResult a -> PrimIO (DecodeResult a)
-
-export %inline
-decodeTwoWords : Buffer -> Int -> a -> (Bits64 -> Bits64 -> a) -> IO a
-decodeTwoWords buffer offset fallback consume =
-  fromPrim (\world => case prim__two buffer offset
-                              (\first, second => Finished (consume first second))
-                              (Finished fallback) world of
-                         MkIORes (Finished result) next => MkIORes result next)
 
 readBytes : Nat -> ByteOrder -> Buffer -> Int -> Bits64 -> IO Bits64
 readBytes Z _ _ _ acc = pure acc
@@ -82,6 +60,33 @@ readBytes (S n) Little buffer offset acc = do
 readBytes (S n) Big buffer offset acc = do
   byte <- getBits8 buffer offset
   readBytes n Big buffer (offset + 1) (shiftL acc 8 .|. cast byte)
+
+-- Generated code checks the complete span before reading any field.
+-- The sign of the width selects the byte order.
+export %noinline
+unsafeReadField : Buffer -> Int -> Int -> PrimIO Bits64
+unsafeReadField buffer offset width world =
+  if width < 0
+     then toPrim (readBytes (cast (negate width)) Big buffer offset 0) world
+     else toPrim (readBytes (cast width) Little buffer (offset + width - 1) 0) world
+
+%noinline
+prim__two : {0 a : Type} -> Buffer -> Int ->
+            (Bits64 -> Bits64 -> DecodeResult a) ->
+            DecodeResult a -> PrimIO (DecodeResult a)
+prim__two buffer offset consume fallback = toPrim $ do
+  1 <- fromPrim (prim__fits buffer offset 16) | _ => pure fallback
+  first <- fromPrim (unsafeReadField buffer offset 8)
+  second <- fromPrim (unsafeReadField buffer (offset + 8) 8)
+  pure (consume first second)
+
+export %inline
+decodeTwoWords : Buffer -> Int -> a -> (Bits64 -> Bits64 -> a) -> IO a
+decodeTwoWords buffer offset fallback consume =
+  fromPrim (\world => case prim__two buffer offset
+                              (\first, second => Finished (consume first second))
+                              (Finished fallback) world of
+                         MkIORes (Finished result) next => MkIORes result next)
 
 interpretFields : (fields : List Field) ->
                   Buffer -> Int -> Consumer fields result -> IO result
@@ -168,11 +173,13 @@ twoWords fields = do
 
 generateStraightLine : List Field -> TTImp -> TTImp
 generateStraightLine fields consume =
-  let body = generate (length fields) fields 0 `(buffer) `(offset) `(world) consume
+  let body = generate (length fields) fields 0 `(buffer) `(offset) `(next) consume
   in `(fromPrim (\world =>
-         case prim__fits buffer offset ~(number (sizeOf fields)) of
-              0 => MkIORes fallback world
-              _ => ~(body)))
+         case prim__fits buffer offset ~(number (sizeOf fields)) world of
+              MkIORes fits next =>
+                case fits of
+                     0 => MkIORes fallback next
+                     _ => ~(body)))
 
 generateDecoder : List Field -> TTImp -> TTImp
 generateDecoder fields consume =

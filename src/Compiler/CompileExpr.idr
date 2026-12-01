@@ -507,6 +507,14 @@ getCFTypes args (NBind fc _ (Pi _ _ _ ty) sc)
 getCFTypes args t
     = pure (reverse args, !(nfToCFType (getLoc t) t False))
 
+||| Describe the ABI of a typed Idris entry selected by a backend.
+export
+foreignTypes : {auto c : Ref Ctxt Defs} -> ClosedTerm ->
+               Core (List CFType, CFType)
+foreignTypes ty = do
+    defs <- get Ctxt
+    getCFTypes [] !(nf defs Env.empty ty)
+
 lamRHSenv : Int -> FC -> (ns : Scope) -> (SizeOf ns, SubstCEnv ns Scope.empty)
 lamRHSenv i fc [] = (zero, Subst.empty)
 lamRHSenv i fc (n :: ns)
@@ -563,8 +571,7 @@ toCDef n ty _ (ExternDef arity)
           pure $ MkFun _ (CExtPrim emptyFC !(getFullName n) (map toArgExp (toList $ getVars args)))
 
 toCDef n ty _ (ForeignDef arity cs)
-    = do defs <- get Ctxt
-         (atys, retty) <- getCFTypes [] !(nf defs Env.empty ty)
+    = do (atys, retty) <- foreignTypes ty
          pure $ MkForeign cs atys retty
 toCDef n ty _ (Builtin {arity} op)
     = let (ns ** args) = mkArgList 0 arity in

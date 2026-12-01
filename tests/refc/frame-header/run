@@ -5,7 +5,7 @@ mkdir -p build/src/Data/Buffer
 cp ../../../libs/base/Data/Buffer/FrameHeader.idr ../../../libs/base/Data/Buffer/FixedSchema.idr build/src/Data/Buffer/
 cp Main.idr build/src/
 idris2_no_clean --source-dir build/src --cg refc -o frame_header build/src/Main.idr
-grep -q 'idris2_decodeFixedTwoWords(' build/exec/frame_header.c
+grep -Eq 'idris2_decodeFixedTwoWords(Value)?\(' build/exec/frame_header.c
 grep -q 'uint64_t schema_first_' build/exec/frame_header.c
 grep -Eq 'static uint64_t __idris2_refc_scalar_Main_checksumLoop\([^)]*void \*' build/exec/frame_header.c
 grep -Eq 'static uint64_t __idris2_refc_scalar_Main_packedLoop\([^)]*void \*' build/exec/frame_header.c
