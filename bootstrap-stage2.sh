@@ -30,7 +30,7 @@ if grep -q '^[[:space:]]*Data\.Squash,[[:space:]]*$' "$base_package"; then
     trap restore_base_manifest EXIT
     trap 'exit 130' INT
     trap 'exit 143' TERM
-    sed '/^[[:space:]]*Data\.Squash,[[:space:]]*$/d' "$base_manifest" > "$base_package"
+    sed '/^[[:space:]]*Data\.Squash,[[:space:]]*$/d' "$base_manifest" >"$base_package"
 fi
 
 $MAKE bootstrap-libs IDRIS2_CG="$IDRIS2_CG" \
@@ -47,6 +47,9 @@ fi
 $MAKE clean-libs IDRIS2_BOOT="$BOOTSTRAP_PREFIX/bin/idris2"
 # CI may request only the libraries relevant to its backend gate. Default
 # bootstrapping still builds everything, including the papers library.
+set -f
+# Split the whitespace-separated make target list without expanding globs.
+# shellcheck disable=SC2086
 $MAKE ${IDRIS2_BOOTSTRAP_TARGETS:-all} IDRIS2_BOOT="$BOOTSTRAP_PREFIX/bin/idris2" IDRIS2_CG="$IDRIS2_CG" \
     SCHEME="$SCHEME"
 echo 'bootstrap stage 2 complete'
