@@ -42,6 +42,39 @@ uint64_t idris2_getDenseBits64(void *buffer, int64_t offset) {
   return value;
 }
 
+uint8_t idris2_fixedBufferFits(void *buffer, int64_t offset, int64_t width) {
+  const int64_t size = ((Buffer *)buffer)->size;
+  return offset >= 0 && offset <= size && width >= 0 && width <= size - offset;
+}
+
+void *idris2_decodeFixedTwoWords(void *type, void *buffer, int64_t offset,
+                                void *callback, void *fallback) {
+  (void)type;
+  if (!idris2_fixedBufferFits(buffer, offset, 16))
+    return idris2_newReference(fallback);
+  const uint64_t first = idris2_getDenseBits64(buffer, offset);
+  const uint64_t second = idris2_getDenseBits64(buffer, offset + 8);
+  return idris2_apply_closure2(idris2_newReference(callback),
+                               idris2_mkBits64(first), idris2_mkBits64(second));
+}
+
+/* The generated decoder has already checked the entire span. The sign of
+ * width selects byte order. Neither branch assumes aligned storage. */
+uint64_t idris2_getFixedBufferField(void *buffer, int64_t offset, int64_t width) {
+  if (width == 8)
+    return idris2_getDenseBits64(buffer, offset);
+  const unsigned char *data = (const unsigned char *)((Buffer *)buffer)->data + offset;
+  uint64_t value = 0;
+  if (width < 0) {
+    for (int64_t i = 0; i < -width; ++i)
+      value = (value << 8) | data[i];
+  } else {
+    for (int64_t i = width; i > 0; --i)
+      value = (value << 8) | data[i - 1];
+  }
+  return value;
+}
+
 void idris2_setDenseBits64(void *buffer, int64_t offset, uint64_t value) {
   char *data = ((Buffer *)buffer)->data + offset;
 #if defined(__BYTE_ORDER__) && __BYTE_ORDER__ == __ORDER_LITTLE_ENDIAN__

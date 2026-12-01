@@ -1032,6 +1032,32 @@ mutual
         removeVars (map varName $ Prelude.toList release)
         pure result
 
+    cStatementsFromANF (AExtPrim fc Nothing (DN "refcFixedSchemaScalar" worker)
+                                (buffer :: offset :: fallback :: world :: captures)) _ = do
+        env <- get EnvTracker
+        let suffix = !(getNextCounter)
+        let rawBuffer = "schema_buffer_" ++ suffix
+        let rawOffset = "schema_offset_" ++ suffix
+        let first = "schema_first_" ++ suffix
+        let second = "schema_second_" ++ suffix
+        let result = "schema_result_" ++ suffix
+        let scalars = map (\v => "idris2_vp_to_Bits64(\{varName v})") captures
+        let call = "__idris2_refc_scalar_\{cName worker}(\{showSep ", " (scalars ++ [first, second])})"
+        emit fc "void *\{rawBuffer} = ((Value_Buffer *)\{varName buffer})->buffer;"
+        emit fc "int64_t \{rawOffset} = idris2_vp_to_Int64(\{varName offset});"
+        emit fc "Value *\{result};"
+        emit fc "if (idris2_fixedBufferFits(\{rawBuffer}, \{rawOffset}, 16)) {"
+        emit fc "    uint64_t \{first} = idris2_getDenseBits64(\{rawBuffer}, \{rawOffset});"
+        emit fc "    uint64_t \{second} = idris2_getDenseBits64(\{rawBuffer}, \{rawOffset} + 8);"
+        emit fc "    \{result} = idris2_mkBits64(\{call});"
+        emit fc "} else {"
+        emit fc "    \{result} = idris2_newReference(\{varName fallback});"
+        emit fc "}"
+        let used = fromList (buffer :: offset :: fallback :: world :: captures)
+        let release = difference (intersection env.owned used) env.immortalLocals
+        removeVars (map varName $ Prelude.toList release)
+        pure result
+
     cStatementsFromANF (AExtPrim fc _ p args) _ = do
         let prims : List String =
             ["prim__newIORef", "prim__readIORef", "prim__writeIORef", "prim__newArray",
@@ -1855,6 +1881,19 @@ scalarArithmetic (BOr ty) = Just (ty, "|")
 scalarArithmetic (BXOr ty) = Just (ty, "^")
 scalarArithmetic _ = Nothing
 
+unsignedScalar : PrimType -> Bool
+unsignedScalar Bits8Type = True
+unsignedScalar Bits16Type = True
+unsignedScalar Bits32Type = True
+unsignedScalar Bits64Type = True
+unsignedScalar _ = False
+
+scalarCast : PrimType -> PrimType -> Maybe String
+scalarCast from to =
+    if unsignedScalar to && (unsignedScalar from || from == IntType)
+        then nativeType to
+        else Nothing
+
 signedWidth : PrimType -> Maybe Nat
 signedWidth IntType = Just 64
 signedWidth Int8Type = Just 8
@@ -1929,6 +1968,15 @@ scalarPlan comparisons workers self params ty env (AV _ v) = do
 scalarPlan comparisons workers self params ty env (APrimVal _ c) = do
     (rep, value) <- scalarConstant c
     Just (scalarValue rep value)
+scalarPlan _ _ _ _ _ env (AOp _ Nothing (Cast from to) [x]) = do
+    ct <- scalarCast from to
+    operand <- scalarOperand env from x
+    Just (scalarValue (Number to) "((\{ct})\{operand})")
+scalarPlan _ _ _ _ _ env (AOp _ Nothing (ShiftR Bits64Type) [x, y]) = do
+    operand <- scalarOperand env Bits64Type x
+    count <- scalarOperand env Bits64Type y
+    Just (scalarValue (Number Bits64Type)
+             "(\{count} < 64 ? \{operand} >> \{count} : UINT64_C(0))")
 scalarPlan comparisons workers self params ty env (AOp _ Nothing op [x, y]) =
     case scalarComparison op of
         Just (operand, symbol) => do
@@ -1999,6 +2047,10 @@ scalarPlan _ _ _ _ _ _ _ = Nothing
 scalarEvidence : SortedMap Name (PrimType, String) -> SortedMap Name (PrimType, Nat) -> PrimType -> Int -> ANF -> Bool
 scalarEvidence comparisons workers ty param (ALet _ _ value body) =
     scalarEvidence comparisons workers ty param value || scalarEvidence comparisons workers ty param body
+scalarEvidence _ _ ty param (AOp _ Nothing (Cast from to) [operand]) =
+    ty == from && ALocal param == operand && isJust (scalarCast from to)
+scalarEvidence _ _ ty param (AOp _ Nothing (ShiftR Bits64Type) [a, b]) =
+    ty == Bits64Type && (ALocal param == a || ALocal param == b)
 scalarEvidence comparisons workers ty param (AOp _ Nothing op [a, b]) =
     let operand = scalarArithmetic op <|> scalarComparison op in
         (map fst operand == Just ty) && (ALocal param == a || ALocal param == b)
@@ -2629,6 +2681,60 @@ constructorValue (ALet fc var value body) = do
     Just (name, info, tag, fields, ALet fc var value . rebuild)
 constructorValue _ = Nothing
 
+-- FrameHeader fields are all fixed-width primitives. A selector can therefore
+-- borrow the already evaluated field with no changes to finalizer ordering.
+projectFrame : Int -> Name -> ConInfo -> Maybe Int -> List AVar -> ANF -> ANF
+projectFrame header con info tag fields = go where
+    go : ANF -> ANF
+    go original@(AConCase fc (ALocal local)
+        [MkAConAlt n i t args (AV _ (ALocal field))] Nothing) =
+        if local == header && n == con && i == info && t == tag
+            then case find (\(arg, _) => arg == field) (zip args fields) of
+                      Just (_, value) => AV fc value
+                      Nothing => original
+            else original
+    go (ALet fc local value body) = ALet fc local (go value) (go body)
+    go (AConCase fc sc alts def) = AConCase fc sc
+        (map (\(MkAConAlt n i t args body) => MkAConAlt n i t args (go body)) alts) (map go def)
+    go (AConstCase fc sc alts def) = AConstCase fc sc
+        (map (\(MkAConstAlt c body) => MkAConstAlt c (go body)) alts) (map go def)
+    go leaf = leaf
+
+frameSuccess : Int -> ANF -> ANF -> Maybe ANF
+frameSuccess header selected (ALet _ local value (ACon _ _ JUST _ [ALocal ref])) = do
+    (con, info, tag, fields, rebuild) <- constructorValue value
+    let frame = NS (mkNamespace "Data.Buffer.FrameHeader") (UN (Basic "MkFrameHeader"))
+    if local /= ref || con /= frame || length fields /= 4 || elem ANull fields
+        then Nothing
+        else let projected = projectFrame header con info tag fields selected in
+             if contains (ALocal header) (freeVariables projected)
+                then Nothing
+                else Just (rebuild projected)
+frameSuccess header selected (ALet fc local value body) =
+    map (ALet fc local value) (frameSuccess header selected body)
+frameSuccess _ _ _ = Nothing
+
+-- Evaluate the original bounds check and loads in place. Enter the caller's
+-- original alternatives while the header fields are still individual locals.
+-- The exact two-branch shape avoids duplicating either continuation.
+frameProducer : Int -> ANF -> ANF -> ANF -> Maybe ANF
+frameProducer header accept reject (ALet fc local value body) =
+    map (ALet fc local value) (frameProducer header accept reject body)
+frameProducer header accept reject (AConstCase fc test
+    [MkAConstAlt no (ACon _ _ NOTHING _ []), MkAConstAlt yes present] Nothing) = do
+    if no == yes then Nothing else do
+        success <- frameSuccess header accept present
+        Just (AConstCase fc test [MkAConstAlt yes success] (Just reject))
+frameProducer _ _ _ _ = Nothing
+
+fuseFrameProjection : Int -> ANF -> ANF -> Maybe ANF
+fuseFrameProjection result value (AConCase _ (ALocal sc)
+    [MkAConAlt _ JUST _ [header] accept, MkAConAlt _ NOTHING _ [] reject] Nothing) =
+    if result /= sc then Nothing else do
+        fused <- frameProducer header accept reject value
+        if contains (ALocal result) (freeVariables fused) then Nothing else Just fused
+fuseFrameProjection _ _ _ = Nothing
+
 temporaryConstructorCase : Int -> ANF -> ANF -> Maybe (List (Int, AVar), ANF)
 temporaryConstructorCase var value
     (AConCase _ (ALocal scrutinee) [MkAConAlt other altInfo altTag args selected] Nothing) =
@@ -2688,14 +2794,16 @@ eliminateTemporaryConstructors subst = go where
     go (AUnderApp fc name missing args) = AUnderApp fc name missing (map rename args)
     go (AApp fc lazy callee arg) = AApp fc lazy (rename callee) (rename arg)
     go (ALet fc var value body) =
-        case temporaryConstructorCase var value body of
-            Just (bindings, selected) =>
-                let projected = foldl (\env, (i, field) => insert i (rename field) env) subst bindings in
-                    eliminateTemporaryConstructors projected selected
-            Nothing =>
-                let value' = go value
-                    body' = go body in
-                fromMaybe (ALet fc var value' body') (fuseAppend var value' body')
+        case fuseFrameProjection var value body of
+            Just projected => go projected
+            Nothing => case temporaryConstructorCase var value body of
+                Just (bindings, selected) =>
+                    let projected = foldl (\env, (i, field) => insert i (rename field) env) subst bindings in
+                        eliminateTemporaryConstructors projected selected
+                Nothing =>
+                    let value' = go value
+                        body' = go body in
+                    fromMaybe (ALet fc var value' body') (fuseAppend var value' body')
     go (ACon fc name info tag fields) = ACon fc name info tag (map rename fields)
     go (AOp fc lazy op args) = AOp fc lazy op (map rename args)
     go (AExtPrim fc lazy name args) = AExtPrim fc lazy name (map rename args)
@@ -3013,6 +3121,43 @@ specializeDenseGenerators defs =
                 _ => (n, def)) defs
         _ => defs
 
+-- The native two-word decoder borrows the buffer and applies its success
+-- closure exactly once, after two reads. A proven scalar closure with no
+-- other uses can be called directly with the two native words.
+specializeFixedSchemaCalls : Name -> SortedMap Name (PrimType, Nat) -> ANF -> ANF
+specializeFixedSchemaCalls decoder workers = go where
+    go : ANF -> ANF
+    go original@(ALet _ local (AUnderApp _ target 2 captures)
+        (AAppName fc Nothing name [ANull, buffer, offset, ALocal callback, fallback, world])) =
+        let args = buffer :: offset :: fallback :: world :: captures in
+        if name == decoder && local == callback && not (elem (ALocal local) args) &&
+           not (elem ANull (buffer :: offset :: captures)) &&
+           lookup target workers == Just (Bits64Type, length captures + 2)
+            then AExtPrim fc Nothing (DN "refcFixedSchemaScalar" target) args
+            else original
+    go (ALet fc local value body) = ALet fc local (go value) (go body)
+    go (AConCase fc sc alts def) = AConCase fc sc
+        (map (\(MkAConAlt n info tag args body) => MkAConAlt n info tag args (go body)) alts)
+        (map go def)
+    go (AConstCase fc sc alts def) = AConstCase fc sc
+        (map (\(MkAConstAlt c body) => MkAConstAlt c (go body)) alts) (map go def)
+    go leaf = leaf
+
+specializeFixedSchemas : List String -> SortedMap Name (PrimType, Nat) ->
+                         List (Name, ANFDef) -> List (Name, ANFDef)
+specializeFixedSchemas languages workers defs =
+    let decoder = NS (mkNamespace "Data.Buffer.FixedSchema") (UN (Basic "prim__two")) in
+    case SortedMap.lookup decoder (SortedMap.fromList defs) of
+        Just (MkAForeign ccs [_, CFBuffer, CFInt,
+                            CFFun CFUnsigned64 (CFFun CFUnsigned64 (CFUser _ _)),
+                            CFUser _ _, CFWorld] (CFIORes (CFUser _ _))) =>
+            case parseCC (languages ++ ["RefC", "C"]) ccs of
+                Just ("RefC", ["idris2_decodeFixedTwoWords"]) => map (\(name, def) => case def of
+                    MkAFun args body => (name, MkAFun args (specializeFixedSchemaCalls decoder workers body))
+                    _ => (name, def)) defs
+                _ => defs
+        _ => defs
+
 export
 generateCSourceFile : {auto c : Ref Ctxt Defs}
                    -> {default [] additionalFFILangs : List String}
@@ -3051,7 +3196,8 @@ generateCSourceFile originalDefs outn =
                     isJust (lookup n consumers)
                     then Just (n, length args) else Nothing
              _ => Nothing) scalarDefs
-     traverse_ (uncurry $ createCFunctions {additionalFFILangs} scalarPlans scalarWorkers comparisons producers consumers directReturns) defs
+     let emitted = if withMain then specializeFixedSchemas additionalFFILangs scalarWorkers defs else defs
+     traverse_ (uncurry $ createCFunctions {additionalFFILangs} scalarPlans scalarWorkers comparisons producers consumers directReturns) emitted
      traverse_ (uncurry $ createCFunctions {additionalFFILangs, internalWorker = True}
                  scalarPlans scalarWorkers comparisons producers consumers directReturns) workers
      emitCallbackCode

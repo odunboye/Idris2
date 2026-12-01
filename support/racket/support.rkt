@@ -256,6 +256,25 @@
 (define (blodwen-buffer-getbits64le buf loc)
   (bytevector-u64-ref buf loc (endianness little)))
 
+(define (blodwen-buffer-fixed-fits buf offset width)
+  (let ((size (bytevector-length buf)))
+    (if (and (<= 0 offset size) (<= 0 width (- size offset))) 1 0)))
+
+(define (blodwen-buffer-fixed-two type buf offset callback fallback)
+  (if (= 1 (blodwen-buffer-fixed-fits buf offset 16))
+      (let* ((first (blodwen-buffer-getbits64le buf offset))
+             (second (blodwen-buffer-getbits64le buf (+ offset 8))))
+        ((callback first) second))
+      fallback))
+
+(define (blodwen-buffer-fixed-field buf offset width)
+  (let ((order (if (< width 0) (endianness big) (endianness little))))
+    (case (abs width)
+      ((1) (bytevector-u8-ref buf offset))
+      ((2) (bytevector-u16-ref buf offset order))
+      ((4) (bytevector-u32-ref buf offset order))
+      ((8) (bytevector-u64-ref buf offset order)))))
+
 (define (blodwen-buffer-affinebits64 size seed step)
   (let ((buf (blodwen-new-buffer size)))
     (let loop ((offset 0) (value seed))

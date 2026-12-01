@@ -24,6 +24,10 @@ void *idris2_generateDenseBits64(int64_t bytes, void *callback);
 uint64_t idris2_foldDenseBits64(void *buffer, void *callback, uint64_t initial);
 
 int getBufferSize(void *buffer);
+void *idris2_decodeFixedTwoWords(void *type, void *buffer, int64_t offset,
+                                void *callback, void *fallback);
+uint8_t idris2_fixedBufferFits(void *buffer, int64_t offset, int64_t width);
+uint64_t idris2_getFixedBufferField(void *buffer, int64_t offset, int64_t width);
 
 void setBufferUIntLE(void *buffer, int loc, uint64_t val, size_t len);
 #define setBufferUInt8(b, l, v)                                                \

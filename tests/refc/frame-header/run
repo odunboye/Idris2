@@ -2,8 +2,18 @@
 set -e
 
 mkdir -p build/src/Data/Buffer
-cp ../../../libs/base/Data/Buffer/FrameHeader.idr build/src/Data/Buffer/
+cp ../../../libs/base/Data/Buffer/FrameHeader.idr ../../../libs/base/Data/Buffer/FixedSchema.idr build/src/Data/Buffer/
 cp Main.idr build/src/
 idris2_no_clean --source-dir build/src --cg refc -o frame_header build/src/Main.idr
-grep -q 'idris2_getDenseBits64(' build/exec/frame_header.c
+grep -q 'idris2_decodeFixedTwoWords(' build/exec/frame_header.c
+grep -q 'uint64_t schema_first_' build/exec/frame_header.c
+grep -q 'idris2_newConstructor(4,' build/exec/frame_header.c
+awk '
+  /^Value \*Main_checksumRecord$/ { candidate = 1; next }
+  candidate && /^\);$/ { candidate = 0 }
+  candidate && /^\{$/ { body = 1; candidate = 0 }
+  body && /idris2_newConstructor/ { boxed = 1 }
+  body && /^\}$/ { checked = 1; body = 0 }
+  END { exit (!checked || boxed) }
+' build/exec/frame_header.c
 $VALGRIND ./build/exec/frame_header
