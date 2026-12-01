@@ -18,6 +18,9 @@ sumFrom acc (x :: xs) = sumFrom (acc + x) xs
 sumShared : List Bits64 -> Bits64
 sumShared xs = sumFrom 0 xs + sum xs
 
+sumSharedGeneric : List Bits64 -> Bits64
+sumSharedGeneric xs = foldl (+) 0 xs + foldl (+) 1 xs
+
 first : List Bits64 -> Bits64
 first [] = 0
 first (x :: _) = x
@@ -51,3 +54,4 @@ main = do
   printLn $ sum shared
   putStrLn !finalizerOrder
   printLn $ sumShared (buildList 50000 [])
+  printLn $ sumSharedGeneric (buildList 50000 [])

@@ -26,6 +26,7 @@ Value *Main_insert
             Value_Constructor* constructor_38 = NULL;
             if (idris2_isUnique(var_2)) {
                 constructor_38 = (Value_Constructor*)var_2;
+                atomic_store_explicit(&constructor_38->header.acyclic, 0, memory_order_relaxed);
                 for (int reuse_i = 0; reuse_i < constructor_38->total; ++reuse_i) constructor_38->args[reuse_i] = NULL;
             }
             else {
@@ -37,10 +38,12 @@ Value *Main_insert
                 constructor_38 = idris2_newConstructor(0, 0);
                                                              // Main:7:22--7:26
             }                                                // Main:7:22--7:26
+            idris2_sealConstructor(constructor_38);          // Main:7:22--7:26
             Value * var_3 = (Value*)constructor_38;          // Main:7:17--7:21
              // constructor Main.Leaf                        // Main:7:29--7:33
             Value_Constructor* constructor_39 = idris2_newConstructor(0, 0);
                                                              // Main:7:29--7:33
+            idris2_sealConstructor(constructor_39);          // Main:7:29--7:33
             Value * var_4 = (Value*)constructor_39;          // Main:7:17--7:21
              // constructor Main.Node                        // Main:7:17--7:21
             Value_Constructor* constructor_40 = idris2_newConstructor(3, 1);
@@ -48,6 +51,7 @@ Value *Main_insert
             constructor_40->args[0] = var_3;
             constructor_40->args[1] = var_1;
             constructor_40->args[2] = var_4;
+            idris2_sealConstructor(constructor_40);          // Main:7:17--7:21
             tmp_37 = (Value*)constructor_40;
         } else if (((Value_Constructor *)var_2)->tag == 1 /* Main.Node */) {
             Value *var_5 = ((Value_Constructor*)var_2)->args[0];
@@ -56,6 +60,7 @@ Value *Main_insert
             Value_Constructor* constructor_41 = NULL;
             if (idris2_isUnique(var_2)) {
                 constructor_41 = (Value_Constructor*)var_2;
+                atomic_store_explicit(&constructor_41->header.acyclic, 0, memory_order_relaxed);
                 for (int reuse_i = 0; reuse_i < constructor_41->total; ++reuse_i) constructor_41->args[reuse_i] = NULL;
             }
             else {
@@ -94,6 +99,7 @@ Value *Main_insert
                 constructor_41->args[0] = var_17;
                 constructor_41->args[1] = var_6;
                 constructor_41->args[2] = var_7;
+                idris2_sealConstructor(constructor_41);      // Main:8:42--8:46
                 tmp_43 = (Value*)constructor_41;
             } else if (tmp_44 == UINT8_C(0)) {
                 idris2_removeReference(var_19);
@@ -107,6 +113,7 @@ Value *Main_insert
                 constructor_41->args[0] = var_5;
                 constructor_41->args[1] = var_6;
                 constructor_41->args[2] = var_18;
+                idris2_sealConstructor(constructor_41);      // Main:9:42--9:46
                 tmp_43 = (Value*)constructor_41;
             }
             tmp_37 = tmp_43;

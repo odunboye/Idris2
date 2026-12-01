@@ -74,6 +74,7 @@ Value *idris2_newValue(size_t size) {
   retVal->header.refCounter = 1;
   retVal->header.tag = NO_TAG;
   retVal->header.reserved = 0; // colour=BLACK, buffered=false (clean state)
+  retVal->header.acyclic = 0;
   return retVal;
 }
 
@@ -447,7 +448,8 @@ static bool cc_can_be_root(Value *v) {
 
 // The caller holds CC_LOCK across the decrement and this root update.
 static void possibleCycleRootLocked(Value *v) {
-  if (!cc_can_be_root(v))
+  if (atomic_load_explicit(&v->header.acyclic, memory_order_relaxed) ||
+      !cc_can_be_root(v))
     return;
   if (atomic_load_explicit(&v->header.refCounter, memory_order_relaxed) ==
       IDRIS2_VP_REFCOUNTER_MAX)
@@ -1171,7 +1173,7 @@ Value_String const idris2_predefined_nullstring = {IDRIS2_STOCKVAL(STRING_TAG),
 
 #ifndef IDRIS2_NO_GMP
 #define IDRIS2_CONST_INTEGER(n)                                                \
-  {{IDRIS2_VP_REFCOUNTER_MAX, INTEGER_TAG, IDRIS2_INT_SMALL_BIT},                \
+  {{IDRIS2_VP_REFCOUNTER_MAX, INTEGER_TAG, IDRIS2_INT_SMALL_BIT, 0},                \
    {.fast = (n)}}
 #else
 #define IDRIS2_CONST_INTEGER(n) {IDRIS2_STOCKVAL(INTEGER_TAG), (n)}

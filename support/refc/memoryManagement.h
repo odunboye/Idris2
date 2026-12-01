@@ -10,6 +10,37 @@ void idris2_removeReference(Value *source);
 
 Value_Constructor *idris2_newConstructor(int total, int tag);
 
+/* Only fully initialized immutable constructor graphs can be certified.
+ * Mutable references, closures and managed pointers are conservatively
+ * unknown even when their current contents happen to be acyclic. */
+static inline int idris2_isAcyclicValue(Value *v) {
+  if (!v || idris2_vp_is_unboxed(v))
+    return 1;
+  switch (v->header.tag) {
+  case CONSTRUCTOR_TAG:
+  case INLINE_BITS64_CONS_TAG:
+    return atomic_load_explicit(&v->header.acyclic, memory_order_relaxed);
+  case BITS32_TAG:
+  case BITS64_TAG:
+  case INT32_TAG:
+  case INT64_TAG:
+  case INTEGER_TAG:
+  case DOUBLE_TAG:
+  case STRING_TAG:
+    return 1;
+  default:
+    return 0;
+  }
+}
+
+static inline void idris2_sealConstructor(Value_Constructor *node) {
+  int first = node->header.tag == INLINE_BITS64_CONS_TAG;
+  for (int i = first; i < node->total; i++)
+    if (!idris2_isAcyclicValue(node->args[i]))
+      return;
+  atomic_store_explicit(&node->header.acyclic, 1, memory_order_relaxed);
+}
+
 /* Canonical storage type for closure function pointers.
  * All closures use FUN0..FUN16 or FUNStar at call sites; this type is used
  * only for storing the pointer in Value_Closure and passing it around.

@@ -616,6 +616,7 @@ addReuseConstructor reuseMap sc conName headFieldName conArgs consts shouldDrop 
         emit EmptyFC $ "if (\{reusable}idris2_isUnique(\{sc})) {"
         increaseIndentation
         emit EmptyFC $ constr ++ " = (Value_Constructor*)" ++ sc ++ ";"
+        emit EmptyFC $ "atomic_store_explicit(&" ++ constr ++ "->header.acyclic, 0, memory_order_relaxed);"
         -- Fields have been extracted into owned locals. Detach all edges
         -- before dropping unused fields: decref/finalizers may collect, and
         -- a buffered shell must not expose stale or already-moved pointers.
@@ -812,8 +813,9 @@ mutual
                     -> {auto oft : Ref OutfileText Output}
                     -> {auto il : Ref IndentLevel Nat}
                     -> {auto e : Ref EnvTracker Env}
+                    -> {default True complete : Bool}
                     -> FC -> Name -> ConInfo -> Maybe Int -> List AVar -> Core String
-    boxedConstructor fc n coninfo tag args = do
+    boxedConstructor {complete} fc n coninfo tag args = do
         if coninfo == NIL || coninfo == NOTHING || coninfo == ZERO || coninfo == UNIT
             then do
                 -- Erased constructors have no payload storage. Drop their
@@ -844,6 +846,7 @@ mutual
                         when (Nothing == tag) $ emit fc "\{constr}->name = idris2_constr_\{cName n};"
                         pure constr
                 fillArgs env "\{constr}->args" args 0
+                when complete $ emit fc "idris2_sealConstructor(\{constr});"
                 pure "(Value*)\{constr}"
 
     cStatementsFromANF : {auto a : Ref ArgCounter Nat}
@@ -903,6 +906,7 @@ mutual
                 case avarsToC env [head, tail] of
                     [h, t] => do
                         emit fc "Value *\{node} = idris2_newBits64Cons(\{h}, \{t}, \{maybe "-1" show tag});"
+                        emit fc "idris2_sealConstructor((Value_Constructor *)\{node});"
                         pure node
                     _ => throw $ InternalError "[refc] invalid Bits64 cons arguments"
             else boxedConstructor fc n CONS tag [head, tail]
@@ -1970,7 +1974,8 @@ bits64BuilderBody comparisons self params list env
         let updates = mapMaybe (\(param, arg) => map (\x => (param, x)) arg) (zip params next)
         let listVar = varName (ALocal list)
         Just (True, map (\(param, value) => "uint64_t next_\{show param} = \{value};") updates ++
-                    ["\{listVar} = idris2_newBits64ConsValue(\{payload}, \{listVar}, \{show tag});"] ++
+                    ["\{listVar} = idris2_newBits64ConsValue(\{payload}, \{listVar}, \{show tag});",
+                     "idris2_sealConstructor((Value_Constructor *)\{listVar});"] ++
                     map (\(param, _) => "\{varName (ALocal param)} = next_\{show param};") updates ++
                     ["continue;"])
 bits64BuilderBody comparisons self params list env (ALet _ i value body) = do

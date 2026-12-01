@@ -63,9 +63,12 @@ typedef struct {
   _Atomic uint32_t refCounter;
   uint8_t tag;
   uint8_t reserved;
+  /* Set before publishing a fully initialized immutable constructor. Keep
+   * separate from reserved, which other mutators update under the CC lock. */
+  _Atomic uint8_t acyclic;
 } Value_header;
 // clang-format off
-#define IDRIS2_STOCKVAL(t) {IDRIS2_VP_REFCOUNTER_MAX, t, 0}
+#define IDRIS2_STOCKVAL(t) {IDRIS2_VP_REFCOUNTER_MAX, t, 0, 0}
 // clang-format on
 
 typedef struct {

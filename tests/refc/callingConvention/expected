@@ -159,6 +159,7 @@ Value *Main_main
                                                              // Main:15:11--15:13
     constructor_45->args[0] = var_8;
     constructor_45->args[1] = var_9;
+    idris2_sealConstructor(constructor_45);                  // Main:15:11--15:13
     Value * var_12 = (Value*)constructor_45;                 // Main:14:3--14:7
     Value * var_13 = idris2_trampoline(Prelude_Basics_flip(var_10, var_11, var_12));
                                                              // Main:14:3--14:7
@@ -234,6 +235,7 @@ Value *Main_main_9
     constructor_55->args[0] = var_2;
     constructor_55->args[1] = var_3;
     constructor_55->args[2] = var_4;
+    idris2_sealConstructor(constructor_55);                  // Prelude.IO:19:1--26:30
     Value * var_11 = (Value*)constructor_55;                 // Main:14:8--14:12
     Value *closure_56 = (Value *)idris2_mkClosure((Value *(*)())Main_main_3, 5, 0);
     Value * var_5 = closure_56;                              // Prelude.Types:656:1--669:59
@@ -256,6 +258,7 @@ Value *Main_main_9
     constructor_62->args[3] = var_8;
     constructor_62->args[4] = var_9;
     constructor_62->args[5] = var_10;
+    idris2_sealConstructor(constructor_62);                  // Prelude.Types:656:1--669:59
     Value * var_12 = (Value*)constructor_62;                 // Main:14:8--14:12
     Value *closure_63 = (Value *)idris2_mkClosure((Value *(*)())Prelude_Interfaces_for_, 4, 4);
                                                              // Main:14:8--14:12

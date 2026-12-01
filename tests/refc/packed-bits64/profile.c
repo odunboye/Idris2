@@ -13,6 +13,26 @@ static void *drop_alias(void *node) {
 }
 #endif
 
+static void check_acyclic_constructors(void) {
+  Value *tail = idris2_newBits64ConsValue(UINT64_MAX, NULL, 1);
+  idris2_sealConstructor((Value_Constructor *)tail);
+  assert(idris2_isAcyclicValue(tail));
+  Value *node = idris2_newBits64ConsValue(1, tail, 1);
+  idris2_sealConstructor((Value_Constructor *)node);
+  assert(idris2_isAcyclicValue(node));
+  idris2_removeReference(node);
+
+  Value_IORef *ref = IDRIS2_NEW_VALUE(Value_IORef);
+  ref->header.tag = IOREF_TAG;
+  Value_Constructor *container = idris2_newConstructor(1, 0);
+  container->args[0] = (Value *)ref;
+  idris2_sealConstructor(container);
+  assert(!idris2_isAcyclicValue((Value *)container));
+  atomic_init(&ref->v, idris2_newReference((Value *)container));
+  idris2_removeReference((Value *)container);
+  idris2_collectCycles();
+}
+
 static void check_consuming_tail(void) {
   Value *tail = idris2_newBits64ConsValue(UINT64_MAX, NULL, 1);
   Value *node = idris2_newBits64ConsValue(1, tail, 1);
@@ -71,6 +91,7 @@ int main(void) {
   idris2_removeReference(node);
   idris2_collectCycles();
   check_consuming_tail();
+  check_acyclic_constructors();
   idris2_safepoint_unregister_mutator();
   puts("Bits64 ownership and representation: OK");
   return 0;
