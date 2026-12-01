@@ -764,6 +764,19 @@ mutual
                           immortalLocals := known, bits64Locals := bits, nilLocals := nils } env)
         cStatementsFromANF body tailPosition
 
+    -- The caller still owns the list somewhere outside this call. Only
+    -- synchronous calls can borrow it, since a tail-call closure may escape
+    -- that owning scope.
+    borrowedFoldCall : Env -> Name -> List AVar -> Maybe String
+    borrowedFoldCall env name [a, b] = do
+        (listFirst, _, _, _) <- lookup name env.fusionConsumers
+        let list = if listFirst then a else b
+        let acc = if listFirst then b else a
+        if list == ANull || list == acc || contains list env.owned then Nothing else
+            Just ("__idris2_refc_list_borrowed_" ++ cName name ++
+                  "(" ++ varName list ++ ", " ++ avarToC env acc ++ ")")
+    borrowedFoldCall _ _ _ = Nothing
+
     boxedNamedCall : {auto a : Ref ArgCounter Nat}
                    -> {auto oft : Ref OutfileText Output}
                    -> {auto il : Ref IndentLevel Nat}
@@ -789,8 +802,11 @@ mutual
                 then pure "idris2_trampoline(\{!(makeClosure fc n args 0)})"
                 else do
                     env <- get EnvTracker
-                    let args' = avarsToC env args
-                    pure "idris2_trampoline(\{cName n}(\{concat $ intersperse ", " args'}))"
+                    case (if isNothing lazy then borrowedFoldCall env n args else Nothing) of
+                        Just call => pure call
+                        Nothing => do
+                            let args' = avarsToC env args
+                            pure "idris2_trampoline(\{cName n}(\{concat $ intersperse ", " args'}))"
 
     boxedConstructor : {auto a : Ref ArgCounter Nat}
                     -> {auto oft : Ref OutfileText Output}
@@ -2127,16 +2143,32 @@ createCFunctions {internalWorker} scalarPlans comparisons producers consumers n 
                 let listVar = varName (ALocal list)
                 let accVar = varName (ALocal acc)
                 let headVar = varName (ALocal head)
-                emit EmptyFC "static uint64_t \{worker}(Value *\{listVar}, uint64_t \{accVar}) {"
-                emit EmptyFC "    while (\{listVar}) {"
-                emit EmptyFC "        idris2_safepoint_poll();"
-                emit EmptyFC "        Value_Constructor *node = (Value_Constructor *)\{listVar};"
-                emit EmptyFC "        uint64_t \{headVar} = idris2_listHeadBits64(node);"
-                emit EmptyFC "        \{listVar} = idris2_consumeListTail(node);"
-                traverse_ (emit EmptyFC . ("        " ++)) (plan.emitTo (Just accVar))
-                emit EmptyFC "    }"
-                emit EmptyFC "    return \{accVar};"
-                emit EmptyFC "}"
+                let emitFold : String -> String -> Core ()
+                    emitFold signature advance = do
+                        emit EmptyFC (signature ++ " {")
+                        emit EmptyFC "    while (\{listVar}) {"
+                        emit EmptyFC "        idris2_safepoint_poll();"
+                        emit EmptyFC "        Value_Constructor *node = (Value_Constructor *)\{listVar};"
+                        emit EmptyFC "        uint64_t \{headVar} = idris2_listHeadBits64(node);"
+                        emit EmptyFC "        \{listVar} = \{advance};"
+                        traverse_ (emit EmptyFC . ("        " ++)) (plan.emitTo (Just accVar))
+                        emit EmptyFC "    }"
+                        emit EmptyFC "    return \{accVar};"
+                        emit EmptyFC "}"
+                emitFold "static uint64_t \{worker}(Value *\{listVar}, uint64_t \{accVar})"
+                         "idris2_consumeListTail(node)"
+                when (isJust (lookup fullName consumers)) $ do
+                    let borrowed = "__idris2_refc_list_borrowed_" ++ cName fullName
+                    let native = borrowed ++ "_native"
+                    emitFold "static uint64_t \{native}(Value *\{listVar}, uint64_t \{accVar})"
+                             "node->args[1]"
+                    let signature = "static Value *\{borrowed}(Value *\{listVar}, Value *\{accVar})"
+                    update FunctionDefinitions $ \decls => (signature ++ ";") :: decls
+                    emit EmptyFC (signature ++ " {")
+                    emit EmptyFC "    uint64_t scalar_acc = idris2_vp_to_Bits64(\{accVar});"
+                    emit EmptyFC "    idris2_removeReference(\{accVar});"
+                    emit EmptyFC "    return idris2_mkBits64(\{native}(\{listVar}, scalar_acc));"
+                    emit EmptyFC "}"
                 emit EmptyFC fn
                 emit EmptyFC "{"
                 increaseIndentation
@@ -2582,12 +2614,12 @@ generateCSourceFile originalDefs outn =
      (defs, workers) <- specializeFieldFunctions withMain simplified
      let comparisons = fromList $ mapMaybe (\(n, d) => map (\pair => (n, pair)) (comparisonBody d)) defs
      let producers = fromList $ mapMaybe (\(n, d) => map (\step => (n, step)) (progressionProducer comparisons n d)) defs
+     scalarDefs <- traverse (\(n, d) => pure (!(getFullName n), d)) (defs ++ workers)
      let consumers = fromList $ mapMaybe (\(n, d) => case d of
              MkAFun args anf => do
                  (list, acc, head, plan) <- bits64Fold comparisons n args anf
                  Just (n, (head' args == Just list, acc, head, plan.emitTo . Just))
-             _ => Nothing) defs
-     scalarDefs <- traverse (\(n, d) => pure (!(getFullName n), d)) (defs ++ workers)
+             _ => Nothing) scalarDefs
      let scalarPlans = scalarFunctionPlans comparisons scalarDefs
      traverse_ (uncurry $ createCFunctions {additionalFFILangs} scalarPlans comparisons producers consumers) defs
      traverse_ (uncurry $ createCFunctions {additionalFFILangs, internalWorker = True}

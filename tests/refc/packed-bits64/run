@@ -29,6 +29,9 @@ for function in Main_runTwice Main_runEscape Main_runLength; do
     exit 1
   fi
 done
+shared_body=$(function_body Main_runTwice)
+printf '%s\n' "$shared_body" | grep -q '__idris2_refc_list_borrowed_Main_hashBits('
+printf '%s\n' "$shared_body" | grep -q 'idris2_trampoline(Main_sumBits('
 grep -q 'static uint64_t __idris2_refc_list_Main_sumBits' build/exec/packed_bits64.c
 grep -q 'static uint64_t __idris2_refc_list_Main_subtractBits' build/exec/packed_bits64.c
 $VALGRIND ./build/exec/packed_bits64 1 4294967297 4611686018427387903 \
