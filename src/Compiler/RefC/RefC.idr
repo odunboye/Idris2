@@ -929,6 +929,20 @@ mutual
         removeVars $ map varName $ filter (\v => not (contains v env.immortalLocals)) (toList args)
         pure resultVar
 
+    cStatementsFromANF (AExtPrim fc Nothing (MN "refcAppendStrings" 0) args) _ = do
+        env <- get EnvTracker
+        let suffix = !(getNextCounter)
+        let parts = "append_parts_" ++ suffix
+        let lengths = "append_lengths_" ++ suffix
+        let count = show (length args)
+        let result = "append_result_" ++ suffix
+        emit fc "Value *\{parts}[\{count}] = {\{showSep ", " (map varName args)}};"
+        emit fc "size_t \{lengths}[\{count}];"
+        emit fc "Value *\{result} = idris2_appendStrings(\{count}, \{parts}, \{lengths});"
+        let release = difference (intersection env.owned (fromList args)) env.immortalLocals
+        removeVars (map varName $ Prelude.toList release)
+        pure result
+
     cStatementsFromANF (AExtPrim fc _ p args) _ = do
         let prims : List String =
             ["prim__newIORef", "prim__readIORef", "prim__writeIORef", "prim__newArray",
@@ -2505,6 +2519,37 @@ temporaryConstructorCase var value
             else Just (zip args fields, rebuild selected)
 temporaryConstructorCase _ _ _ = Nothing
 
+-- Split off a terminal append while preserving the bindings that evaluate
+-- its operands. A fused append can itself feed the next append in a chain.
+appendValue : ANF -> Maybe (FC, List AVar, ANF -> ANF)
+appendValue (AOp fc Nothing StrAppend [a, b]) = Just (fc, [a, b], id)
+appendValue (AExtPrim fc Nothing (MN "refcAppendStrings" 0) args) =
+    Just (fc, args, id)
+appendValue (ALet fc var value body) = do
+    (loc, args, rebuild) <- appendValue body
+    Just (loc, args, ALet fc var value . rebuild)
+appendValue _ = Nothing
+
+appendContinuation : Int -> ANF -> Maybe (FC, List AVar, ANF -> ANF)
+appendContinuation var (ALet fc local value body) = do
+    if contains (ALocal var) (freeVariables value) then Nothing else do
+        (loc, args, rebuild) <- appendContinuation var body
+        Just (loc, args, ALet fc local value . rebuild)
+appendContinuation _ expr = appendValue expr
+
+fuseAppend : Int -> ANF -> ANF -> Maybe ANF
+fuseAppend var value body = do
+    (_, left, before) <- appendValue value
+    (loc, right, after) <- appendContinuation var body
+    let (prefixArgs, occurrence) = break (== ALocal var) right
+    case occurrence of
+        _ :: remaining =>
+            if elem (ALocal var) remaining || length left + length right > 65
+                then Nothing
+                else Just (before (after (AExtPrim loc Nothing
+                          (MN "refcAppendStrings" 0) (prefixArgs ++ left ++ remaining))))
+        [] => Nothing
+
 eliminateTemporaryConstructors : SortedMap Int AVar -> ANF -> ANF
 eliminateTemporaryConstructors subst = go where
     rename : AVar -> AVar
@@ -2521,7 +2566,10 @@ eliminateTemporaryConstructors subst = go where
             Just (bindings, selected) =>
                 let projected = foldl (\env, (i, field) => insert i (rename field) env) subst bindings in
                     eliminateTemporaryConstructors projected selected
-            Nothing => ALet fc var (go value) (go body)
+            Nothing =>
+                let value' = go value
+                    body' = go body in
+                fromMaybe (ALet fc var value' body') (fuseAppend var value' body')
     go (ACon fc name info tag fields) = ACon fc name info tag (map rename fields)
     go (AOp fc lazy op args) = AOp fc lazy op (map rename args)
     go (AExtPrim fc lazy name args) = AExtPrim fc lazy name (map rename args)

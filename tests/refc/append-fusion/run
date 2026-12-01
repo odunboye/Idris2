@@ -1,0 +1,21 @@
+. ../../testutils.sh
+set -e
+
+idris2_no_clean --cg refc -o append_fusion Main.idr
+function_body() {
+  awk -v name="$1" '
+    $0 == "Value *" name { definition = ++seen == 2 }
+    definition { print; if ($0 == "}") exit }
+  ' build/exec/append_fusion.c
+}
+for function in Main_left Main_right Main_repeatInput; do
+  body=$(function_body "$function")
+  test "$(printf '%s\n' "$body" | grep -c 'idris2_appendStrings(')" -eq 1
+  if printf '%s\n' "$body" | grep -q 'strAppend('; then
+    exit 1
+  fi
+done
+test "$(function_body Main_sharedResult | grep -c 'strAppend(')" -eq 2
+$VALGRIND ./build/exec/append_fusion 甲 '' é me
+empty_output=$($VALGRIND ./build/exec/append_fusion '' '' '' '' && printf end)
+test "$empty_output" = "$(printf '\n\n\n\nend')"

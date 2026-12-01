@@ -80,6 +80,26 @@ Value *strAppend(Value *a, Value *b) {
   return (Value *)retVal;
 }
 
+Value *idris2_appendStrings(size_t count, Value *const parts[], size_t lengths[]) {
+  size_t bytes = 1;
+  for (size_t i = 0; i < count; ++i) {
+    lengths[i] = strlen(((Value_String *)parts[i])->str);
+    IDRIS2_REFC_VERIFY(lengths[i] <= SIZE_MAX - bytes, "string append size overflow");
+    bytes += lengths[i];
+  }
+
+  Value_String *result = idris2_mkEmptyString(bytes);
+  if (bytes == 1)
+    return (Value *)result;
+
+  char *out = result->str;
+  for (size_t i = 0; i < count; ++i) {
+    memcpy(out, ((Value_String *)parts[i])->str, lengths[i]);
+    out += lengths[i];
+  }
+  return (Value *)result;
+}
+
 Value *strSubstr(Value *start, Value *len, Value *s) {
   const char *input = ((Value_String *)s)->str;
   size_t offset = (size_t)idris2_vp_to_Int64(start);
