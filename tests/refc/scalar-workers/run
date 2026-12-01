@@ -5,4 +5,7 @@ idris2_no_clean --cg refc -o scalar_workers Main.idr
 grep -q 'static uint64_t __idris2_refc_scalar_Main_spin' build/exec/scalar_workers.c
 grep -q 'static int64_t __idris2_refc_scalar_Main_fib' build/exec/scalar_workers.c
 grep -q 'static int64_t __idris2_refc_scalar_Main_wrap' build/exec/scalar_workers.c
+grep -q 'static uint64_t __idris2_refc_scalar_Main_loop' build/exec/scalar_workers.c
+grep -q '= __idris2_refc_scalar_Main_forwardStep(' build/exec/scalar_workers.c
+grep -q 'return __idris2_refc_scalar_Main_step(' build/exec/scalar_workers.c
 $VALGRIND ./build/exec/scalar_workers 2

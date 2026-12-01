@@ -1796,15 +1796,15 @@ caseLiteral rep c = do
     (actual, text) <- scalarConstant c
     if actual == rep then Just text else Nothing
 
-scalarPlan : SortedMap Name (PrimType, String) -> Name -> List Int -> PrimType
+scalarPlan : SortedMap Name (PrimType, String) -> SortedMap Name (PrimType, Nat) -> Name -> List Int -> PrimType
           -> SortedMap Int ScalarRep -> ANF -> Maybe ScalarPlan
-scalarPlan comparisons self params ty env (AV _ v) = do
+scalarPlan comparisons workers self params ty env (AV _ v) = do
     (rep, name) <- scalarLocal env v
     Just (scalarValue rep name)
-scalarPlan comparisons self params ty env (APrimVal _ c) = do
+scalarPlan comparisons workers self params ty env (APrimVal _ c) = do
     (rep, value) <- scalarConstant c
     Just (scalarValue rep value)
-scalarPlan comparisons self params ty env (AOp _ Nothing op [x, y]) =
+scalarPlan comparisons workers self params ty env (AOp _ Nothing op [x, y]) =
     case scalarComparison op of
         Just (operand, symbol) => do
             left <- scalarOperand env operand x
@@ -1816,7 +1816,7 @@ scalarPlan comparisons self params ty env (AOp _ Nothing op [x, y]) =
             right <- scalarOperand env operand y
             expr <- scalarBinary operand symbol left right
             Just (scalarValue (Number operand) expr)
-scalarPlan comparisons self params ty env (AAppName _ Nothing name args) =
+scalarPlan comparisons workers self params ty env (AAppName _ Nothing name args) =
     if name == self && length args == length params then do
         values <- traverse (scalarOperand env ty) args
         ct <- nativeType ty
@@ -1827,27 +1827,35 @@ scalarPlan comparisons self params ty env (AAppName _ Nothing name args) =
                 let zipped = zip params values in
                 map (\(i, v) => "\{ct} next_\{show i} = \{v};") zipped ++
                 map (\(i, _) => "\{varName (ALocal i)} = next_\{show i};") zipped ++ ["continue;"]
-    else case args of
-        [x, y] => do
-            (operand, symbol) <- lookup name comparisons
-            left <- scalarOperand env operand x
-            right <- scalarOperand env operand y
-            Just (scalarValue Predicate "(\{left} \{symbol} \{right})")
-        _ => Nothing
-scalarPlan comparisons self params ty env (ALet _ i value body) = do
-    v <- scalarPlan comparisons self params ty env value
+    else
+        let native = do
+                (operand, arity) <- lookup name workers
+                if arity /= length args then Nothing else do
+                    values <- traverse (scalarOperand env operand) args
+                    Just (scalarValue (Number operand)
+                        ("__idris2_refc_scalar_" ++ cName name ++ "(" ++ showSep ", " values ++ ")"))
+            comparison = case args of
+                [x, y] => do
+                    (operand, symbol) <- lookup name comparisons
+                    left <- scalarOperand env operand x
+                    right <- scalarOperand env operand y
+                    Just (scalarValue Predicate "(\{left} \{symbol} \{right})")
+                _ => Nothing in
+            comparison <|> native
+scalarPlan comparisons workers self params ty env (ALet _ i value body) = do
+    v <- scalarPlan comparisons workers self params ty env value
     ct <- scalarType v.rep
-    b <- scalarPlan comparisons self params ty (insert i v.rep env) body
+    b <- scalarPlan comparisons workers self params ty (insert i v.rep env) body
     let local = varName (ALocal i)
     Just $ MkScalarPlan b.rep $ \dest =>
         ["\{ct} \{local};"] ++ v.emitTo (Just local) ++ b.emitTo dest
-scalarPlan comparisons self params ty env (AConstCase _ scrutinee alts def) = do
+scalarPlan comparisons workers self params ty env (AConstCase _ scrutinee alts def) = do
     (tested, variable) <- scalarLocal env scrutinee
     branches <- traverse (\(MkAConstAlt c body) => do
         condition <- caseLiteral tested c
-        plan <- scalarPlan comparisons self params ty env body
+        plan <- scalarPlan comparisons workers self params ty env body
         Just (condition, plan)) alts
-    fallback <- traverse (scalarPlan comparisons self params ty env) def
+    fallback <- traverse (scalarPlan comparisons workers self params ty env) def
     let plans = map snd branches ++ maybe [] pure fallback
     first <- head' plans
     if null branches || not (all (\p => p.rep == first.rep) plans) then Nothing else do
@@ -1859,24 +1867,25 @@ scalarPlan comparisons self params ty env (AConstCase _ scrutinee alts def) = do
                 ["{"] ++ (case fallback of
                     Just p => map ("    " ++) (p.emitTo dest)
                     Nothing => ["    IDRIS2_ABORT();"]) ++ ["}"]
-scalarPlan _ _ _ _ _ _ = Nothing
+scalarPlan _ _ _ _ _ _ _ = Nothing
 
 -- Parameter types are established by actual typed uses in the body. This
 -- prevents unboxing unused, erased, or polymorphic wrapper arguments.
-scalarEvidence : SortedMap Name (PrimType, String) -> PrimType -> Int -> ANF -> Bool
-scalarEvidence comparisons ty param (ALet _ _ value body) =
-    scalarEvidence comparisons ty param value || scalarEvidence comparisons ty param body
-scalarEvidence comparisons ty param (AOp _ Nothing op [a, b]) =
+scalarEvidence : SortedMap Name (PrimType, String) -> SortedMap Name (PrimType, Nat) -> PrimType -> Int -> ANF -> Bool
+scalarEvidence comparisons workers ty param (ALet _ _ value body) =
+    scalarEvidence comparisons workers ty param value || scalarEvidence comparisons workers ty param body
+scalarEvidence comparisons workers ty param (AOp _ Nothing op [a, b]) =
     let operand = scalarArithmetic op <|> scalarComparison op in
         (map fst operand == Just ty) && (ALocal param == a || ALocal param == b)
-scalarEvidence comparisons ty param (AAppName _ Nothing name args) =
-    map fst (lookup name comparisons) == Just ty && elem (ALocal param) args
-scalarEvidence comparisons ty param (AConstCase _ sc alts def) =
+scalarEvidence comparisons workers ty param (AAppName _ Nothing name args) =
+    elem (ALocal param) args &&
+    (map fst (lookup name comparisons) == Just ty || lookup name workers == Just (ty, length args))
+scalarEvidence comparisons workers ty param (AConstCase _ sc alts def) =
     any (\(MkAConstAlt c body) =>
         (sc == ALocal param && primType c == Just ty) ||
-        scalarEvidence comparisons ty param body) alts ||
-    any (scalarEvidence comparisons ty param) def
-scalarEvidence _ _ _ _ = False
+        scalarEvidence comparisons workers ty param body) alts ||
+    any (scalarEvidence comparisons workers ty param) def
+scalarEvidence _ _ _ _ _ = False
 
 -- Top-level binders retain their source types in the context. Only use
 -- their positional evidence when the declared and generated arities agree.
@@ -1918,12 +1927,12 @@ bits64Fold comparisons self [a, b] (AConCase _ (ALocal list) alts Nothing) = do
     if base /= acc then Nothing else do
         update <- bits64FoldUpdate self tail listFirst step
         let scalarVars = fromList [(acc, Number Bits64Type), (head, Number Bits64Type)]
-        plan <- scalarPlan comparisons self [] Bits64Type scalarVars update
+        plan <- scalarPlan comparisons empty self [] Bits64Type scalarVars update
         -- Both inputs must have typed uses. The NIL branch alone does not
         -- prove the runtime representation of an accumulator or a head.
         if plan.rep == Number Bits64Type &&
-           scalarEvidence comparisons Bits64Type acc update &&
-           scalarEvidence comparisons Bits64Type head update
+           scalarEvidence comparisons empty Bits64Type acc update &&
+           scalarEvidence comparisons empty Bits64Type head update
             then Just (list, acc, head, plan)
             else Nothing
 bits64Fold _ _ _ _ = Nothing
@@ -1949,7 +1958,7 @@ bits64BuilderBody comparisons self params list env
                     map (\(param, _) => "\{varName (ALocal param)} = next_\{show param};") updates ++
                     ["continue;"])
 bits64BuilderBody comparisons self params list env (ALet _ i value body) = do
-    v <- scalarPlan comparisons self [] Bits64Type env value
+    v <- scalarPlan comparisons empty self [] Bits64Type env value
     ct <- scalarType v.rep
     (builds, rest) <- bits64BuilderBody comparisons self params list (insert i v.rep env) body
     let name = varName (ALocal i)
@@ -1974,7 +1983,7 @@ bits64Builder : SortedMap Name (PrimType, String) -> Name -> List Int -> ANF
 bits64Builder comparisons self params@[_, _, _] anf =
     head' $ mapMaybe (\list => do
         let scalars = filter (/= list) params
-        if not (all (\i => scalarEvidence comparisons Bits64Type i anf) scalars)
+        if not (all (\i => scalarEvidence comparisons empty Bits64Type i anf) scalars)
             then Nothing else do
             let env = fromList (map (\i => (i, Number Bits64Type)) scalars)
             (builds, code) <- bits64BuilderBody comparisons self params list env anf
@@ -2026,6 +2035,40 @@ progressionProducer comparisons self
             else Nothing
 progressionProducer _ _ _ = Nothing
 
+-- A plan enters the table only after all its non-self native calls are
+-- available. Keep the exact plans used for emission so every native call
+-- has a matching declaration and definition.
+scalarFunctionPlans : SortedMap Name (PrimType, String) -> List (Name, ANFDef)
+                   -> SortedMap Name (PrimType, String, ScalarPlan)
+scalarFunctionPlans comparisons defs = discover (length defs) empty empty where
+    candidates : List PrimType
+    candidates = [Bits64Type, IntType, Int64Type, Bits32Type, Int32Type,
+                  Int16Type, Bits16Type, Bits8Type, Int8Type, CharType, DoubleType]
+
+    planFunction : SortedMap Name (PrimType, Nat) -> (Name, ANFDef)
+                -> Maybe (Name, PrimType, Nat, String, ScalarPlan)
+    planFunction workers (name, MkAFun args body) =
+        if null args || length args > MaxExtractFunArgs || isJust (lookup name workers)
+            then Nothing
+            else head' $ mapMaybe (\ty => do
+                ct <- nativeType ty
+                if not (all (\i => scalarEvidence comparisons workers ty i body) args) then Nothing else do
+                    plan <- scalarPlan comparisons workers name args ty
+                        (fromList (map (\i => (i, Number ty)) args)) body
+                    if plan.rep == Number ty then Just (name, ty, length args, ct, plan) else Nothing) candidates
+    planFunction _ _ = Nothing
+
+    discover : Nat -> SortedMap Name (PrimType, Nat)
+            -> SortedMap Name (PrimType, String, ScalarPlan)
+            -> SortedMap Name (PrimType, String, ScalarPlan)
+    discover Z _ plans = plans
+    discover (S fuel) workers plans =
+        case mapMaybe (planFunction workers) defs of
+            [] => plans
+            fresh => discover fuel
+                    (foldl (\m, (n, ty, arity, _, _) => insert n (ty, arity) m) workers fresh)
+                    (foldl (\m, (n, ty, _, ct, plan) => insert n (ty, ct, plan) m) plans fresh)
+
 createCFunctions : {auto c : Ref Ctxt Defs}
                 -> {auto a : Ref ArgCounter Nat}
                 -> {auto _ : Ref ConstDef (SortedMap Constant ConstDef)}
@@ -2037,13 +2080,14 @@ createCFunctions : {auto c : Ref Ctxt Defs}
                 -> {auto cb : Ref CallbackDecls (SortedMap String (List CFType, CFType, Bool))}
                 -> {default [] additionalFFILangs : List String}
                 -> {default False internalWorker : Bool}
+                -> SortedMap Name (PrimType, String, ScalarPlan)
                 -> SortedMap Name (PrimType, String)
                 -> SortedMap Name Bits64
                 -> SortedMap Name FusionConsumer
                 -> Name
                 -> ANFDef
                 -> Core ()
-createCFunctions {internalWorker} comparisons producers consumers n (MkAFun args anf) = do
+createCFunctions {internalWorker} scalarPlans comparisons producers consumers n (MkAFun args anf) = do
     let nargs = length args
     fullName <- getFullName n
     let linkage = if internalWorker then "static " else ""
@@ -2053,21 +2097,15 @@ createCFunctions {internalWorker} comparisons producers consumers n (MkAFun args
                else ("\n(\n" ++ (showSep "\n" $ addCommaToList (map (\i =>  "  Value * var_" ++ (show i)) args))) ++ "\n)")
     update FunctionDefinitions $ \otherDefs => (fn ++ ";\n") :: otherDefs
 
-    let candidates = [Bits64Type, IntType, Int64Type, Bits32Type, Int32Type,
-                      Bits16Type, Int16Type, Bits8Type, Int8Type, CharType, DoubleType]
-    let planned = head' $ mapMaybe (\ty => do
-            ct <- nativeType ty
-            if not (all (\i => scalarEvidence comparisons ty i anf) args) then Nothing else do
-                plan <- scalarPlan comparisons fullName args ty
-                    (fromList (map (\i => (i, Number ty)) args)) anf
-                if plan.rep == Number ty then Just (ty, ct, plan) else Nothing) candidates
-    let scalar = if nargs == 0 || nargs > MaxExtractFunArgs then Nothing else planned
+    let scalar = lookup fullName scalarPlans
     case scalar of
         Just (ty, ct, plan) => do
             let worker = "__idris2_refc_scalar_" ++ cName fullName
             let nativeArgs = map (\i => ct ++ " " ++ varName (ALocal i)) args
             let unboxedArgs = map (\i => "scalar_" ++ show i) args
-            emit EmptyFC "static \{ct} \{worker}(\{showSep ", " nativeArgs}) {"
+            let signature = "static \{ct} \{worker}(\{showSep ", " nativeArgs})"
+            update FunctionDefinitions $ \decls => (signature ++ ";") :: decls
+            emit EmptyFC (signature ++ " {")
             emit EmptyFC "    for (;;) {"
             emit EmptyFC "        idris2_safepoint_poll();"
             traverse_ (emit EmptyFC . ("        " ++)) (plan.emitTo Nothing)
@@ -2161,7 +2199,7 @@ createCFunctions {internalWorker} comparisons producers consumers n (MkAFun args
         let matching = if length declared == nargs
               then map fst (filter snd (zip args declared))
               else []
-        let inferred = filter (\i => scalarEvidence comparisons Bits64Type i anf) args
+        let inferred = filter (\i => scalarEvidence comparisons empty Bits64Type i anf) args
         let bits = fromList (map ALocal (matching ++ inferred))
         _ <- newRef EnvTracker (MkEnv bodyFreeVars empty letUses empty comparisons bits empty producers consumers)
         result <- cStatementsFromANF anf position
@@ -2180,17 +2218,17 @@ createCFunctions {internalWorker} comparisons producers consumers n (MkAFun args
         pure ()
 
 
-createCFunctions comparisons producers consumers n (MkACon Nothing _ _) = do
+createCFunctions scalarPlans comparisons producers consumers n (MkACon Nothing _ _) = do
   let n' = cName n
   update FunctionDefinitions $ \otherDefs => "char const idris2_constr_\{n'}[];" :: otherDefs
   emit EmptyFC "char const idris2_constr_\{n'}[] = \{cStringQuoted $ show n};"
   pure ()
 
-createCFunctions comparisons producers consumers n (MkACon tag arity nt) = do
+createCFunctions scalarPlans comparisons producers consumers n (MkACon tag arity nt) = do
   emit EmptyFC $ ( "// \{show n} Constructor tag " ++ show tag ++ " arity " ++ show arity) -- Nothing to compile here
 
 
-createCFunctions comparisons producers consumers n (MkAForeign ccs fargs ret) = do
+createCFunctions scalarPlans comparisons producers consumers n (MkAForeign ccs fargs ret) = do
   -- Collect CFStruct types for struct descriptor codegen (always).
   let allStructs = foldl (\m, ft => mergeWith const m (collectCFStructs ft))
                          empty (ret :: fargs)
@@ -2317,7 +2355,7 @@ createCFunctions comparisons producers consumers n (MkAForeign ccs fargs ret) = 
        in Just (var, args, result, hw)
     callbackArg _ = Nothing
 
-createCFunctions comparisons producers consumers n (MkAError exp) = throw $ InternalError "[refc] Error with expression: \{show exp}"
+createCFunctions scalarPlans comparisons producers consumers n (MkAError exp) = throw $ InternalError "[refc] Error with expression: \{show exp}"
 -- not really total but this way this internal error does not contaminate everything else
 
 
@@ -2549,9 +2587,11 @@ generateCSourceFile originalDefs outn =
                  (list, acc, head, plan) <- bits64Fold comparisons n args anf
                  Just (n, (head' args == Just list, acc, head, plan.emitTo . Just))
              _ => Nothing) defs
-     traverse_ (uncurry $ createCFunctions {additionalFFILangs} comparisons producers consumers) defs
+     scalarDefs <- traverse (\(n, d) => pure (!(getFullName n), d)) (defs ++ workers)
+     let scalarPlans = scalarFunctionPlans comparisons scalarDefs
+     traverse_ (uncurry $ createCFunctions {additionalFFILangs} scalarPlans comparisons producers consumers) defs
      traverse_ (uncurry $ createCFunctions {additionalFFILangs, internalWorker = True}
-                 comparisons producers consumers) workers
+                 scalarPlans comparisons producers consumers) workers
      emitCallbackCode
      -- Wave 7, Item 5: warn when CFFun callbacks were collected but libffi is
      -- absent.  The generated idris2_make_cb_* stubs compile cleanly but call
