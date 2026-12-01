@@ -4,6 +4,42 @@
 #include <stdint.h>
 #include <stdio.h>
 
+#ifndef IDRIS2_NO_THREADS
+static void *drop_alias(void *node) {
+  idris2_safepoint_register_mutator();
+  idris2_removeReference(node);
+  idris2_safepoint_unregister_mutator();
+  return NULL;
+}
+#endif
+
+static void check_consuming_tail(void) {
+  Value *tail = idris2_newBits64ConsValue(UINT64_MAX, NULL, 1);
+  Value *node = idris2_newBits64ConsValue(1, tail, 1);
+  /* Force a buffered, exclusive node before transferring its tail. */
+  idris2_removeReference(idris2_newReference(node));
+  tail = idris2_consumeListTail((Value_Constructor *)node);
+  assert(idris2_listHeadBits64((Value_Constructor *)tail) == UINT64_MAX);
+  idris2_removeReference(tail);
+  idris2_collectCycles();
+
+#ifndef IDRIS2_NO_THREADS
+  for (int i = 0; i < 64; ++i) {
+    tail = idris2_newBits64ConsValue(UINT64_MAX, NULL, 1);
+    node = idris2_newBits64ConsValue(1, tail, 1);
+    pthread_t worker;
+    Value *alias = idris2_newReference(node);
+    assert(pthread_create(&worker, NULL, drop_alias, alias) == 0);
+    Value *next = idris2_consumeListTail((Value_Constructor *)node);
+    idris2_safepoint_park_for_blocking();
+    assert(pthread_join(worker, NULL) == 0);
+    idris2_safepoint_unpark_after_blocking();
+    assert(idris2_listHeadBits64((Value_Constructor *)next) == UINT64_MAX);
+    idris2_removeReference(next);
+  }
+#endif
+}
+
 int main(void) {
   const uint64_t values[] = {
       0, 99, 100, UINT64_C(4294967297),
@@ -34,6 +70,7 @@ int main(void) {
   ((Value_Constructor *)node)->args[1] = idris2_newReference(node);
   idris2_removeReference(node);
   idris2_collectCycles();
+  check_consuming_tail();
   idris2_safepoint_unregister_mutator();
   puts("Bits64 ownership and representation: OK");
   return 0;

@@ -183,6 +183,10 @@ static inline uint64_t idris2_listHeadBits64(const Value_Constructor *node) {
 
 /* Consume one list reference and return an owned tail. An exclusive node
  * transfers its edge; with a shared node the original edge stays intact. */
+#if IDRIS2_REFC_HAS_PACKED_BITS64
+#define idris2_consumeListTail idris2_consumeListTail_packed_abi_v2
+Value *idris2_consumeListTail(Value_Constructor *node);
+#else
 static inline Value *idris2_consumeListTail(Value_Constructor *node) {
   Value *tail = node->args[1];
   if (atomic_load_explicit(&node->header.refCounter, memory_order_acquire) == 1)
@@ -192,6 +196,7 @@ static inline Value *idris2_consumeListTail(Value_Constructor *node) {
   idris2_removeReference((Value *)node);
   return tail;
 }
+#endif
 
 static inline void idris2_retainListHead(const Value *node, Value *head) {
   if (!idris2_hasInlineListHead(node))

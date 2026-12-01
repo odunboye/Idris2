@@ -794,6 +794,37 @@ void idris2_cc_remove_if_buffered(Value *v) {
   CC_UNLOCK();
 }
 
+#if IDRIS2_REFC_HAS_PACKED_BITS64
+Value *idris2_consumeListTail(Value_Constructor *node) {
+  Value *value = (Value *)node;
+  Value *tail = node->args[1];
+  if (idris2_hasInlineListHead(value)) {
+    /* A writer can still be buffering a node after decrementing 2 to 1.
+     * Claim the exclusive node and remove any buffered root under its lock. */
+    CC_LOCK();
+    if (atomic_load_explicit(&node->header.refCounter, memory_order_acquire) == 1) {
+      removeBufferedRootLocked(value);
+      CC_UNLOCK();
+      IDRIS2_INC_MEMSTAT(n_removeReference);
+      IDRIS2_INC_MEMSTAT(n_freed);
+      IDRIS2_FREE(node);
+      if (CC_ROOTS_LEN_HINT() >= CC_ROOTS_THRESHOLD &&
+          idris2_removeRef_depth == 0 && idris2_cc_lock_depth == 0)
+        idris2_collectCycles();
+      return tail;
+    }
+    CC_UNLOCK();
+  }
+
+  if (atomic_load_explicit(&node->header.refCounter, memory_order_acquire) == 1)
+    node->args[1] = NULL;
+  else
+    idris2_newReference(tail);
+  idris2_removeReference(value);
+  return tail;
+}
+#endif
+
 // ---- Main entry point --------------------------------------------------
 
 void idris2_collectCycles(void) {
