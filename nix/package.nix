@@ -1,10 +1,11 @@
-{ stdenv, lib, chez, clang, gmp, makeWrapper, installShellFiles, support, idris2Version
+{ stdenv, lib, chez, clang, gmp, libffi, makeWrapper, installShellFiles, support, idris2Version
 , srcRev, gambit, nodejs, zsh, idris2Bootstrap ? null }:
 
 # Uses scheme to bootstrap the build of idris2
 let
   bootstrap = idris2Bootstrap == null;
   supportLibrariesPath = lib.makeLibraryPath [ support ];
+  linkLibrariesPath = lib.makeLibraryPath [ support libffi ];
   supportSharePath = lib.makeSearchPath "share" [ support ];
 in
 stdenv.mkDerivation rec {
@@ -22,7 +23,7 @@ stdenv.mkDerivation rec {
   nativeBuildInputs = [ makeWrapper installShellFiles clang chez ]
     ++ lib.optionals stdenv.hostPlatform.isDarwin [ zsh ]
     ++ lib.optionals (!bootstrap) [ idris2Bootstrap ];
-  buildInputs = [ chez gmp support ];
+  buildInputs = [ chez gmp libffi support ];
 
   # For bootstrap builds the Makefile will try to
   # rebuild the support library if we don't patch
@@ -44,7 +45,7 @@ stdenv.mkDerivation rec {
     lib.optional bootstrap [
       "bootstrap" "SCHEME=scheme"
       "IDRIS2_DATA=${supportSharePath}"
-      "IDRIS2_LIBS=${supportLibrariesPath}"
+      "IDRIS2_LIBS=${linkLibrariesPath}"
     ];
 
   # checks happen against built compiler prior to the postInstall
@@ -54,9 +55,9 @@ stdenv.mkDerivation rec {
   checkFlags = [
     "INTERACTIVE="
     "IDRIS2_DATA=${supportSharePath}"
-    "IDRIS2_LIBS=${supportLibrariesPath}"
+    "IDRIS2_LIBS=${linkLibrariesPath}"
     "TEST_IDRIS2_DATA=${supportSharePath}"
-    "TEST_IDRIS2_LIBS=${supportLibrariesPath}"
+    "TEST_IDRIS2_LIBS=${linkLibrariesPath}"
     "TEST_IDRIS2_SUPPORT_DIR=${supportLibrariesPath}"
   ];
 
@@ -89,11 +90,12 @@ stdenv.mkDerivation rec {
     wrapProgram "$out/bin/idris2" \
       --set-default CHEZ "${chez}/bin/scheme" \
       --run 'export IDRIS2_PREFIX=''${IDRIS2_PREFIX-"$HOME/.idris2"}' \
-      --suffix IDRIS2_LIBS ':' "${supportLibrariesPath}" \
+      --suffix IDRIS2_LIBS ':' "${linkLibrariesPath}" \
+      --suffix IDRIS2_CPPFLAGS ' ' "-I${lib.getDev libffi}/include" \
       --suffix IDRIS2_DATA ':' "${supportSharePath}" \
       --suffix IDRIS2_PACKAGE_PATH ':' "${globalLibrariesPath}" \
-      --suffix LD_LIBRARY_PATH ':' "${supportLibrariesPath}" \
-      --suffix DYLD_LIBRARY_PATH ':' "${supportLibrariesPath}" \
+      --suffix LD_LIBRARY_PATH ':' "${linkLibrariesPath}" \
+      --suffix DYLD_LIBRARY_PATH ':' "${linkLibrariesPath}" \
 
     installShellCompletion --cmd idris2 \
       --bash <($out/bin/idris2 --bash-completion-script idris2) \

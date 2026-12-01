@@ -1,0 +1,19 @@
+diff --git a/tests/frextests/indexed-binary/Binary/Properties.idr b/tests/frextests/indexed-binary/Binary/Properties.idr
+index 27414fa..f238a7a 100644
+--- a/tests/frextests/indexed-binary/Binary/Properties.idr
++++ b/tests/frextests/indexed-binary/Binary/Properties.idr
+@@ -40,10 +40,11 @@ numberUnique {width = S width}      -- coverage checker wants to replace `_` her
+   ((bit_x :: bits_x) {width = _, b = b_x, val = val_x, val' = val', valueFord = valford_x})
+   ((bit_y :: bits_y) {width = _, b = b_y, val = val_y, val' = _   , valueFord = valford_y})
+   Refl with (let 0 lemma : (a,b : Nat) -> (2*b + a = (a + b) + b)
+-                 lemma a b = Frex.solve 2 (Frex Nat.Additive) {prf = (%search, %search)} $
+-                           (2 *: (Dyn 1)) :+: (Dyn 0)
++                 lemma a b = Frex.solveVect (Frex Nat.Additive) [a, b]
++                           ((((the Nat 2) *: Dyn 1) :+: Dyn 0)
+                                  =-=
+-                           (Dyn 0 :+: Dyn 1) :+: Dyn 1 in
++                             ((Dyn 0 :+: Dyn 1) :+: Dyn 1))
++                           {prf = (Builtin.Refl, \_ => Builtin.Refl)} in
+            let
+                0 w = Calc $
+                   |~ b_x

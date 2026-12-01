@@ -576,14 +576,20 @@ jobs:
           sudo apt-get install -y chezscheme
           echo "$HOME/.idris2/bin" >> "$GITHUB_PATH"
           chmod +x "$HOME/.idris2/bin/idris2" "$HOME/.idris2/bin/idris2_app/"*
-      - name: Checkout
+      - name: Checkout Idris2 CI files
+        uses: actions/checkout@v7
+      - name: Checkout Frex
         uses: actions/checkout@v7
         with:
           repository: 'frex-project/idris-frex'
+          ref: eca5f3d7391071c10deb34a236699cef529fb5f9
+          path: frex
       - name: Build Frex
+        working-directory: frex
         run: |
+          git apply ../.github/patches/frex-indexed-binary.patch
           make
-          make test
+          make test INTERACTIVE=
 
   ######################################################################
   # Test that we can build Stefan Höck's elab-util and pack
@@ -614,7 +620,9 @@ jobs:
       - name: Checkout
         uses: actions/checkout@v7
         with:
-          repository: 'stefan-hoeck/idris2-elab-util'
+          # This revision handles the fork's IrrelevantArg reflection constructor.
+          repository: 'odunboye/idris2-elab-util'
+          ref: a8c9fceefed3873d6a08862e09d1c067a593f579
       - name: Build idris2-elab-util
         run: |
           make all
@@ -647,23 +655,19 @@ jobs:
         run: |
           { echo "[idris2]"
             echo "url = \"https://github.com/${GITHUB_REPOSITORY}\""
-            echo "commit = \"latest:${GITHUB_REF_NAME}\""
+            echo "commit = \"${GITHUB_SHA}\""
             echo "bootstrap  = true"
+            echo
+            echo "[custom.all.elab-util]"
+            echo 'type = "git"'
+            echo 'url = "https://github.com/odunboye/idris2-elab-util.git"'
+            echo 'commit = "a8c9fceefed3873d6a08862e09d1c067a593f579"'
+            echo 'ipkg = "elab-util.ipkg"'
           } > pack.toml
       - name: Fetching bleeding-edge state of libraries
-        run: pack switch HEAD
+        run: pack --no-prompt switch HEAD
       - name: Build idris2-pack
-        run: |
-          git config --global --add safe.directory "${PWD}"
-
-          # only fetch to a new branch if we're not on main (otherwise, git complains)
-          if [[ $(git branch --show-current) != 'main' ]]
-          then git fetch "https://github.com/${GITHUB_REPOSITORY}" "${GITHUB_REF}:${GITHUB_REF_NAME}"
-          else git pull origin main
-          fi
-
-          # rebuild pack with the fetched Idris2
-          pack install pack
+        run: pack --no-prompt install pack
 
   ######################################################################
   # Test that we can build the LSP
@@ -691,23 +695,32 @@ jobs:
         run: |
           { echo "[idris2]"
             echo "url = \"https://github.com/${GITHUB_REPOSITORY}\""
-            echo "commit = \"latest:${GITHUB_REF_NAME}\""
+            echo "commit = \"${GITHUB_SHA}\""
             echo "bootstrap  = true"
+            echo
+            echo "[custom.all.elab-util]"
+            echo 'type = "git"'
+            echo 'url = "https://github.com/odunboye/idris2-elab-util.git"'
+            echo 'commit = "a8c9fceefed3873d6a08862e09d1c067a593f579"'
+            echo 'ipkg = "elab-util.ipkg"'
+            echo
+            echo "[custom.all.lsp-lib]"
+            echo 'type = "git"'
+            echo 'url = "https://github.com/odunboye/LSP-lib.git"'
+            echo 'commit = "7d25b1c5ff9611f1eea0f78a998eb34a195345e8"'
+            echo 'ipkg = "lsp-lib.ipkg"'
+            echo
+            echo "[custom.all.idris2-lsp]"
+            echo 'type = "git"'
+            echo 'url = "https://github.com/odunboye/idris2-lsp.git"'
+            echo 'commit = "9bbf98620370fdb9fc1954e063565931eacd3c9b"'
+            echo 'ipkg = "idris2-lsp.ipkg"'
           } > pack.toml
       - name: Fetching bleeding-edge state of libraries
-        run: pack switch HEAD
+        run: pack --no-prompt switch HEAD
       # make sure pack is running the PR's Idris2 before building LSP
       - name: Build pack with PR-Idris
-        run: |
-          git config --global --add safe.directory "${PWD}"
-
-          # only fetch to a new branch if we're not on main (otherwise, git complains)
-          if [[ $(git branch --show-current) != 'main' ]]
-          then git fetch "https://github.com/${GITHUB_REPOSITORY}" "${GITHUB_REF}:${GITHUB_REF_NAME}"
-          else git pull origin main
-          fi
-
-          pack install pack
+        run: pack --no-prompt install pack
       - name: Build+install idris2-lsp
         run: |
           pack --no-prompt install-app idris2-lsp
