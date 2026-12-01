@@ -1,0 +1,9 @@
+. ../../testutils.sh
+set -e
+
+idris2_no_clean --cg refc -o known_fold Main.idr
+grep -q 'static uint64_t __idris2_refc_list___idris2_refc_known_fold_' build/exec/known_fold.c
+grep -q '= __idris2_refc_list_borrowed___idris2_refc_known_fold_' build/exec/known_fold.c
+grep -q 'idris2_mkClosure.*Prelude_Types_foldl' build/exec/known_fold.c
+$VALGRIND ./build/exec/known_fold 2 3 4
+$VALGRIND ./build/exec/known_fold 18446744073709551615 1 2

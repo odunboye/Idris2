@@ -2665,6 +2665,107 @@ specializeFieldFunctions True defs = do
             _ => pure (n, d)) defs
         pure (rewritten, SortedMap.toList !(get FieldWorkersUsed))
 
+-- Verify the closure factory and callback body before specializing a fold.
+-- A known first-order operator cannot inspect or capture the input list.
+binaryBits64Callback : SortedMap Name ANFDef -> ANFDef
+                     -> Maybe (FC -> AVar -> AVar -> ANF)
+binaryBits64Callback defs (MkAFun [] (AUnderApp _ target 2 [])) = do
+    MkAFun [a, b] (AOp _ Nothing op [ALocal x, ALocal y]) <- lookup target defs
+      | _ => Nothing
+    if map fst (scalarArithmetic op) /= Just Bits64Type
+        then Nothing
+        else if a == x && b == y
+             then Just (\fc, acc, head => AOp fc Nothing op [acc, head])
+             else if a == y && b == x
+                  then Just (\fc, acc, head => AOp fc Nothing op [head, acc])
+                  else Nothing
+binaryBits64Callback _ _ = Nothing
+
+-- Match the whole generic loop, including which argument supplies the
+-- callback, how it is applied, and which values feed the recursive call.
+genericFoldBody : Name -> ANFDef
+                -> Maybe (Name -> (FC -> AVar -> AVar -> ANF) -> ANFDef)
+genericFoldBody name (MkAFun [callback, acc, list] (AConCase fc (ALocal sc)
+    [MkAConAlt nil NIL nilTag [] (AV nilFC (ALocal base)),
+     MkAConAlt cons CONS consTag [head, tail]
+         (ALet bindFC next
+             (ALet _ partialApp (AApp _ Nothing (ALocal fn) (ALocal input))
+                 (AApp _ Nothing (ALocal applied) (ALocal item)))
+             (AAppName callFC Nothing recur [ALocal fn', ALocal next', ALocal tail']))] Nothing)) =
+    if sc == list && acc == base && fn == callback && fn' == callback &&
+       input == acc && applied == partialApp && item == head &&
+       recur == name && next' == next && tail' == tail
+        then Just $ \worker, build => MkAFun [acc, list] $
+            AConCase fc (ALocal list)
+                [MkAConAlt nil NIL nilTag [] (AV nilFC (ALocal acc)),
+                 MkAConAlt cons CONS consTag [head, tail]
+                    (ALet bindFC next (build bindFC (ALocal acc) (ALocal head))
+                        (AAppName callFC Nothing worker [ALocal next, ALocal tail]))]
+                Nothing
+        else Nothing
+genericFoldBody _ _ = Nothing
+
+data KnownFoldWorkers : Type where
+
+rewriteKnownFoldCalls : {auto used : Ref KnownFoldWorkers (SortedMap Name ANFDef)}
+    -> SortedSet String
+    -> SortedMap Name (Name -> (FC -> AVar -> AVar -> ANF) -> ANFDef)
+    -> SortedMap Name (FC -> AVar -> AVar -> ANF)
+    -> SortedMap Int Name -> ANF -> Core ANF
+rewriteKnownFoldCalls occupied folds callbacks known = go where
+    rewriteDefault : Maybe ANF -> Core (Maybe ANF)
+    go : ANF -> Core ANF
+    go (ALet fc local value body) =
+        let known' = case value of
+                AAppName _ Nothing factory [] =>
+                    if isJust (lookup factory callbacks)
+                        then insert local factory known else known
+                _ => known in
+        pure (ALet fc local !(go value)
+                !(rewriteKnownFoldCalls occupied folds callbacks known' body))
+    go original@(AAppName fc Nothing name [ALocal callback, acc, list]) = do
+        case (lookup name folds, lookup callback known) of
+            (Just buildWorker, Just factory) => do
+                case lookup factory callbacks of
+                    Nothing => pure original
+                    Just op => do
+                        let callee = cName name
+                        let worker = MN ("__idris2_refc_known_fold_" ++ show (length callee) ++
+                                         "_" ++ callee ++ "_" ++ cName factory) 0
+                        if contains (cName worker) occupied then pure original else do
+                            update KnownFoldWorkers (insert worker (buildWorker worker op))
+                            pure (AAppName fc Nothing worker [acc, list])
+            _ => pure original
+    go (AConCase fc sc alts def) = do
+        alts' <- traverse (\(MkAConAlt name info tag args body) =>
+            pure (MkAConAlt name info tag args !(go body))) alts
+        pure (AConCase fc sc alts' !(rewriteDefault def))
+    go (AConstCase fc sc alts def) = do
+        alts' <- traverse (\(MkAConstAlt c body) => pure (MkAConstAlt c !(go body))) alts
+        pure (AConstCase fc sc alts' !(rewriteDefault def))
+    go leaf = pure leaf
+
+    rewriteDefault Nothing = pure Nothing
+    rewriteDefault (Just body) = pure (Just !(go body))
+
+specializeKnownFolds : Bool -> List (Name, ANFDef)
+                    -> Core (List (Name, ANFDef), List (Name, ANFDef))
+specializeKnownFolds False defs = pure (defs, [])
+specializeKnownFolds True defs = do
+    let table = fromList defs
+    let folds = fromList $ mapMaybe (\(n, d) => map (n,) (genericFoldBody n d)) defs
+    let callbacks = fromList $ mapMaybe (\(n, d) => map (n,) (binaryBits64Callback table d)) defs
+    if null (SortedMap.toList folds) || null (SortedMap.toList callbacks)
+        then pure (defs, [])
+        else do
+            let occupied = fromList (map (cName . fst) defs)
+            _ <- newRef KnownFoldWorkers empty
+            rewritten <- traverse (\(n, d) => case d of
+                MkAFun args body => pure (n, MkAFun args
+                    !(rewriteKnownFoldCalls occupied folds callbacks empty body))
+                _ => pure (n, d)) defs
+            pure (rewritten, SortedMap.toList !(get KnownFoldWorkers))
+
 export
 generateCSourceFile : {auto c : Ref Ctxt Defs}
                    -> {default [] additionalFFILangs : List String}
@@ -2682,7 +2783,9 @@ generateCSourceFile originalDefs outn =
      _ <- newRef StructDecls (the (SortedMap String (List (String, CFType))) empty)
      _ <- newRef CallbackDecls (the (SortedMap String (List CFType, CFType, Bool)) empty)
      let simplified = map (\(name, def) => (name, removeTemporaryConstructors def)) originalDefs
-     (defs, workers) <- specializeFieldFunctions withMain simplified
+     (knownDefs, foldWorkers) <- specializeKnownFolds withMain simplified
+     (defs, fieldWorkers) <- specializeFieldFunctions withMain knownDefs
+     let workers = fieldWorkers ++ foldWorkers
      let comparisons = fromList $ mapMaybe (\(n, d) => map (\pair => (n, pair)) (comparisonBody d)) defs
      let producers = fromList $ mapMaybe (\(n, d) => map (\step => (n, step)) (progressionProducer comparisons n d)) defs
      scalarDefs <- traverse (\(n, d) => pure (!(getFullName n), d)) (defs ++ workers)
