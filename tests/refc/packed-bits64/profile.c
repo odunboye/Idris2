@@ -33,6 +33,50 @@ static void check_acyclic_constructors(void) {
   idris2_collectCycles();
 }
 
+static void check_mixed_cycle(void) {
+  enum { depth = 50000 };
+  Value *payload = NULL;
+  for (int i = 0; i < depth; ++i) {
+    payload = idris2_newBits64ConsValue((uint64_t)i, payload, 1);
+    idris2_sealConstructor((Value_Constructor *)payload);
+  }
+  assert(idris2_isAcyclicValue(payload));
+
+  Value_IORef *back = IDRIS2_NEW_VALUE(Value_IORef);
+  back->header.tag = IOREF_TAG;
+  atomic_init(&back->v, NULL);
+
+  Value *chain = (Value *)back;
+  for (int i = 0; i < depth; ++i) {
+    Value_Constructor *link = idris2_newConstructor(1, 0);
+    link->args[0] = chain;
+    idris2_sealConstructor(link);
+    assert(!idris2_isAcyclicValue((Value *)link));
+    chain = (Value *)link;
+  }
+
+  Value_Constructor *root = idris2_newConstructor(2, 0);
+  root->args[0] = chain;
+  root->args[1] = idris2_newReference(payload);
+  idris2_sealConstructor(root);
+  assert(!idris2_isAcyclicValue((Value *)root));
+  atomic_store_explicit(&back->v, idris2_newReference((Value *)root),
+                        memory_order_relaxed);
+
+  /* Trial deletion must restore both the live cycle and its shared branch. */
+  idris2_removeReference(idris2_newReference((Value *)root));
+  idris2_collectCycles();
+  assert(atomic_load_explicit(&root->header.refCounter, memory_order_relaxed) == 2);
+  assert(atomic_load_explicit(&payload->header.refCounter, memory_order_relaxed) == 2);
+
+  /* The externally retained branch must survive, but lose the cycle's edge. */
+  idris2_removeReference((Value *)root);
+  idris2_collectCycles();
+  assert(atomic_load_explicit(&payload->header.refCounter, memory_order_relaxed) == 1);
+  assert(idris2_listHeadBits64((Value_Constructor *)payload) == depth - 1);
+  idris2_removeReference(payload);
+}
+
 static void check_consuming_tail(void) {
   Value *tail = idris2_newBits64ConsValue(UINT64_MAX, NULL, 1);
   Value *node = idris2_newBits64ConsValue(1, tail, 1);
@@ -92,6 +136,7 @@ int main(void) {
   idris2_collectCycles();
   check_consuming_tail();
   check_acyclic_constructors();
+  check_mixed_cycle();
   idris2_safepoint_unregister_mutator();
   puts("Bits64 ownership and representation: OK");
   return 0;
