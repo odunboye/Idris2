@@ -1,5 +1,5 @@
 { stdenv, lib, chez, clang, gmp, libffi, makeWrapper, installShellFiles, support, idris2Version
-, srcRev, gambit, nodejs, zsh, idris2Bootstrap ? null }:
+, srcRev, gambit, nodejs, python3, zsh, idris2Bootstrap ? null }:
 
 # Uses scheme to bootstrap the build of idris2
 let
@@ -52,6 +52,7 @@ stdenv.mkDerivation rec {
   # wrapper below so we must augment some paths to point at prebuilt
   # support paths regardless of whether we are bootstrapping or not.
   checkInputs = [ gambit nodejs ]; # racket ];
+  nativeCheckInputs = [ python3 ];
   checkFlags = [
     "INTERACTIVE="
     "IDRIS2_DATA=${supportSharePath}"
@@ -59,6 +60,8 @@ stdenv.mkDerivation rec {
     "TEST_IDRIS2_DATA=${supportSharePath}"
     "TEST_IDRIS2_LIBS=${linkLibrariesPath}"
     "TEST_IDRIS2_SUPPORT_DIR=${supportLibrariesPath}"
+    "REFC_VALIDATION_RUNTIME=${support}/share/refc"
+    "IDRIS2_REFC_SUPPORT_LIB=${support}/lib/libidris2_support.a"
   ];
 
   installTargets = "install-idris2 install-with-src-libs";
