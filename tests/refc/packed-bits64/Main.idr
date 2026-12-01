@@ -34,6 +34,23 @@ hashBits (value :: rest) acc = hashBits rest (acc * 3 + value)
 runFused : Bits64 -> Bits64 -> Bits64 -> Bits64
 runFused count seed acc = hashBits (buildBits count seed []) acc
 
+runLiteral : Bits64 -> Bits64 -> Bits64
+runLiteral count seed = hashBits (buildBits count seed []) 0
+
+runSumLiteral : Bits64 -> Bits64 -> Bits64
+runSumLiteral count seed = sumBits (buildBits count seed []) 0
+
+runTwice : Bits64 -> Bits64 -> Bits64
+runTwice count seed =
+  let xs = buildBits count seed [] in
+  hashBits xs 0 + sumBits xs 0
+
+runEscape : Bits64 -> Bits64 -> List Bits64
+runEscape count seed = buildBits count seed []
+
+runLength : Bits64 -> Bits64 -> Nat
+runLength count seed = length (buildBits count seed [])
+
 -- Exercise polymorphic list consumers on a node built by a monomorphic
 -- producer. The input comes from argv so elaboration cannot fold the value.
 main : IO ()
@@ -55,4 +72,11 @@ main = do
       printLn shared
       printLn $ runFused (cast value + 2) 18446744073709551615 7
       printLn $ runFused 0 18446744073709551615 7
+      let count : Bits64 = cast value + 2
+      printLn $ runLiteral count 18446744073709551615
+      printLn $ runLiteral 0 18446744073709551615
+      printLn $ runSumLiteral count 18446744073709551615
+      printLn $ runTwice count 18446744073709551615
+      printLn $ runEscape count 18446744073709551615
+      printLn $ runLength count 18446744073709551615
     _ => pure ()

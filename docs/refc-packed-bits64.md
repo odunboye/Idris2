@@ -26,7 +26,8 @@ compatible with ordinary RefC calls. The polymorphic Prelude `sum` still
 uses its generic fold.
 
 RefC can fuse an arithmetic-progression builder over an empty list with
-an immediate, single-use scalar fold. The fused loop traverses values in
+an immediate, single-use scalar fold. The fold can start from a boxed
+argument or a `Bits64` literal such as `0`. The fused loop traverses values in
 the same order as the prepended list, including when arithmetic wraps.
 There are no intermediate list nodes. A list that escapes or has another
 consumer follows the ordinary path.

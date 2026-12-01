@@ -651,20 +651,24 @@ fusionProducerCall nils (AAppName _ Nothing name [count, seed, initial]) =
     if initial == ANull || contains initial nils then Just (name, count, seed) else Nothing
 fusionProducerCall _ _ = Nothing
 
-fusionConsumerCall : Int -> ANF -> Maybe (Name, Bool, AVar)
+fusionConsumerCall : Int -> ANF -> Maybe (Name, Bool, Either Bits64 AVar)
 fusionConsumerCall list (AAppName _ Nothing name [a, b]) =
-    if a == ALocal list && b /= a then Just (name, True, b)
-    else if b == ALocal list && a /= b then Just (name, False, a) else Nothing
+    if a == ALocal list && b /= a && b /= ANull then Just (name, True, Right b)
+    else if b == ALocal list && a /= b && a /= ANull then Just (name, False, Right a)
+    else Nothing
+fusionConsumerCall list (ALet _ i (APrimVal _ (B64 literal)) body) = do
+    (name, listFirst, Right initial) <- fusionConsumerCall list body | _ => Nothing
+    if initial == ALocal i then Just (name, listFirst, Left literal) else Nothing
 fusionConsumerCall _ _ = Nothing
 
 -- Matching the whole let plus its continuation proves single consumption.
 -- Both callees were checked independently before creating this plan.
 fusionCall : Env -> Int -> ANF -> ANF
-           -> Maybe (AVar, AVar, AVar, Bits64, Int, Int, String -> List String)
+           -> Maybe (AVar, AVar, Either Bits64 AVar, Bits64, Int, Int, String -> List String)
 fusionCall env list value body = do
     (producer, count, seed) <- fusionProducerCall env.nilLocals value
     (consumer, listFirst, initial) <- fusionConsumerCall list body
-    if initial == ANull || count == ANull || seed == ANull then Nothing else do
+    if count == ANull || seed == ANull then Nothing else do
         step <- lookup producer env.fusionProducers
         (wantFirst, acc, head, emitUpdate) <- lookup consumer env.fusionConsumers
         if listFirst == wantFirst
@@ -710,8 +714,13 @@ mutual
                 let result = "fused_acc_" ++ k
                 emit fc "uint64_t \{n} = idris2_vp_to_Bits64(\{varName count});"
                 emit fc "uint64_t \{x} = idris2_vp_to_Bits64(\{varName seed});"
-                emit fc "uint64_t \{result} = idris2_vp_to_Bits64(\{varName initial});"
-                let consumed = difference (intersection env.owned (fromList [count, seed, initial])) env.immortalLocals
+                let start : String = case initial of
+                        Left literal => "UINT64_C(\{show literal})"
+                        Right arg => "idris2_vp_to_Bits64(\{varName arg})"
+                let inputs = fromList [count, seed]
+                let boxed = either (const inputs) (\arg => insert arg inputs) initial
+                emit fc "uint64_t \{result} = \{start};"
+                let consumed = difference (intersection env.owned boxed) env.immortalLocals
                 removeVars (map varName $ Prelude.toList consumed)
                 let delta = "UINT64_C(\{show step})"
                 emit fc "\{x} += (\{n} - UINT64_C(1)) * \{delta};"
