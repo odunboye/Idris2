@@ -40,3 +40,6 @@ ${CC:-cc} ${CPPFLAGS:-} ${CFLAGS:-} -I"$root/support/refc" -I"$root/support/c" \
   profile.c "$runtime/libidris2_refc.a" "$support" \
   ${LDFLAGS:-} -lgmp -lpthread -o build/profile
 $VALGRIND ./build/profile
+export IDRIS2_CPPFLAGS="${IDRIS2_CPPFLAGS:-} -I."
+idris2_no_clean --cg refc -o reuse_acyclic ReuseAcyclic.idr
+$VALGRIND ./build/exec/reuse_acyclic
