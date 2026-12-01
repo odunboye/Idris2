@@ -21,7 +21,7 @@ Value *fastUnpack(char *str);
 char *fastConcat(Value *strList);
 
 Value *stringIteratorNew(char *str);
-Value *onCollectStringIterator(Value_Pointer *ptr, void *null);
+Value *onCollectStringIterator(Value *ptr, Value *world);
 Value *stringIteratorToString(void *a, char *str, Value *it_p,
                               Value_Closure *f);
 Value *stringIteratorNext(char *s, Value *it_p);

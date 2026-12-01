@@ -243,9 +243,8 @@ Value *stringIteratorNew(char *str) {
   it->pos = 0;
   memcpy(it->str, str, l + 1); // Take a copy of str, in case it gets GCed
 
-  /* onCollectStringIterator has a concrete signature but is stored as
-   * ClosureFun for later dispatch — suppress the cast-function-type warning
-   * intentionally. */
+  /* Store the two-argument finalizer in the generic closure slot. The
+   * dispatcher calls it with its original Value *(Value *, Value *) type. */
 #if defined(__clang__)
 #pragma clang diagnostic push
 #pragma clang diagnostic ignored "-Wcast-function-type-mismatch"
@@ -268,12 +267,12 @@ Value *stringIteratorNew(char *str) {
  * three functions whose parameters must match the Idris calling convention. */
 #pragma GCC diagnostic push
 #pragma GCC diagnostic ignored "-Wunused-parameter"
-Value *onCollectStringIterator(Value_Pointer *ptr, void *IDRIS2_UNUSED null) {
-  String_Iterator *it = (String_Iterator *)ptr->p;
+Value *onCollectStringIterator(Value *ptr, Value *IDRIS2_UNUSED world) {
+  String_Iterator *it = (String_Iterator *)((Value_Pointer *)ptr)->p;
   free(it);
   /* The runtime transfers the pointer wrapper to this finalizer, just as
    * it does for generated Idris callbacks. Consume that reference too. */
-  idris2_removeReference((Value *)ptr);
+  idris2_removeReference(ptr);
   return NULL;
 }
 
