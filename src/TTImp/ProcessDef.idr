@@ -123,7 +123,7 @@ extendEnv env p nest (Bind _ n (PLet fc c tmval tmty) sc) (Bind _ n' (PLet {}) t
 extendEnv env p nest tm ty
       = pure (_ ** (p, env, nest, tm, ty))
 
-restorePatternLevels : SortedMap Name UnivLevel -> Env Term scope -> Env Term scope
+restorePatternLevels : SortedMap Name UnivLevel -> Env Term vars -> Env Term vars
 restorePatternLevels _ [] = []
 restorePatternLevels names (binder :: rest) =
   map (substUnivVarsInTerm names) binder :: restorePatternLevels names rest
