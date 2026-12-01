@@ -1,0 +1,22 @@
+. ../../testutils.sh
+set -e
+
+idris2_no_clean --cg refc -o temp_constructors Main.idr
+function_body() {
+  awk -v name="$1" '
+    $0 == "Value *" name { definition = ++seen == 2 }
+    definition { print; if ($0 == "}") exit }
+  ' build/exec/temp_constructors.c
+}
+for function in Main_direct Main_joinText Main_duplicate; do
+  body=$(function_body "$function")
+  test -n "$body"
+  if printf '%s\n' "$body" | grep -Eq 'newConstructor|newBits64Cons|retainListHead|removeReuseConstructor'; then
+    exit 1
+  fi
+done
+for function in Main_escape Main_unusedField; do
+  body=$(function_body "$function")
+  printf '%s\n' "$body" | grep -q 'idris2_newConstructor'
+done
+$VALGRIND ./build/exec/temp_constructors 2 3

@@ -2382,6 +2382,68 @@ footer = do
       }
       """
 
+-- Temporary constructor elimination operates before ownership and reuse
+-- analysis. ANF gives each local a distinct number within its function, so
+-- substituting projection locals with already evaluated field variables
+-- cannot capture a binder.
+constructorValue : ANF -> Maybe (Name, ConInfo, Maybe Int, List AVar, ANF -> ANF)
+constructorValue (ACon _ name info tag fields) =
+    Just (name, info, tag, fields, id)
+constructorValue (ALet fc var value body) = do
+    (name, info, tag, fields, rebuild) <- constructorValue body
+    Just (name, info, tag, fields, ALet fc var value . rebuild)
+constructorValue _ = Nothing
+
+temporaryConstructorCase : Int -> ANF -> ANF -> Maybe (List (Int, AVar), ANF)
+temporaryConstructorCase var value
+    (AConCase _ (ALocal scrutinee) [MkAConAlt other altInfo altTag args selected] Nothing) =
+    if var /= scrutinee then Nothing else do
+        (name, info, tag, fields, rebuild) <- constructorValue value
+        let used = freeVariables selected
+        -- Keep constructors with an unused field. Removing the node could
+        -- otherwise move a field's last release across a finalizer or IO.
+        if name /= other || info /= altInfo || tag /= altTag ||
+           info == NIL || info == NOTHING || info == ZERO || info == UNIT ||
+           length args /= length fields || contains (ALocal var) used ||
+           not (all (\i => contains (ALocal i) used) args)
+            then Nothing
+            else Just (zip args fields, rebuild selected)
+temporaryConstructorCase _ _ _ = Nothing
+
+eliminateTemporaryConstructors : SortedMap Int AVar -> ANF -> ANF
+eliminateTemporaryConstructors subst = go where
+    rename : AVar -> AVar
+    rename original@(ALocal i) = fromMaybe original (lookup i subst)
+    rename ANull = ANull
+
+    go : ANF -> ANF
+    go (AV fc v) = AV fc (rename v)
+    go (AAppName fc lazy name args) = AAppName fc lazy name (map rename args)
+    go (AUnderApp fc name missing args) = AUnderApp fc name missing (map rename args)
+    go (AApp fc lazy callee arg) = AApp fc lazy (rename callee) (rename arg)
+    go (ALet fc var value body) =
+        case temporaryConstructorCase var value body of
+            Just (bindings, selected) =>
+                let projected = foldl (\env, (i, field) => insert i (rename field) env) subst bindings in
+                    eliminateTemporaryConstructors projected selected
+            Nothing => ALet fc var (go value) (go body)
+    go (ACon fc name info tag fields) = ACon fc name info tag (map rename fields)
+    go (AOp fc lazy op args) = AOp fc lazy op (map rename args)
+    go (AExtPrim fc lazy name args) = AExtPrim fc lazy name (map rename args)
+    go (AConCase fc sc alts def) =
+        AConCase fc (rename sc)
+            (map (\(MkAConAlt name info tag args body) => MkAConAlt name info tag args (go body)) alts)
+            (map go def)
+    go (AConstCase fc sc alts def) =
+        AConstCase fc (rename sc)
+            (map (\(MkAConstAlt constant body) => MkAConstAlt constant (go body)) alts) (map go def)
+    go leaf = leaf
+
+removeTemporaryConstructors : ANFDef -> ANFDef
+removeTemporaryConstructors (MkAFun args body) =
+    MkAFun args (eliminateTemporaryConstructors empty body)
+removeTemporaryConstructors def = def
+
 export
 generateCSourceFile : {auto c : Ref Ctxt Defs}
                    -> {default [] additionalFFILangs : List String}
@@ -2389,7 +2451,7 @@ generateCSourceFile : {auto c : Ref Ctxt Defs}
                    -> List (Name, ANFDef)
                    -> (outn : String)
                    -> Core ()
-generateCSourceFile defs outn =
+generateCSourceFile originalDefs outn =
   do _ <- newRef ArgCounter 0
      _ <- newRef FunctionDefinitions []
      _ <- newRef ConstDef Data.SortedMap.empty
@@ -2398,6 +2460,7 @@ generateCSourceFile defs outn =
      _ <- newRef IndentLevel 0
      _ <- newRef StructDecls (the (SortedMap String (List (String, CFType))) empty)
      _ <- newRef CallbackDecls (the (SortedMap String (List CFType, CFType, Bool)) empty)
+     let defs = map (\(name, def) => (name, removeTemporaryConstructors def)) originalDefs
      let comparisons = fromList $ mapMaybe (\(n, d) => map (\pair => (n, pair)) (comparisonBody d)) defs
      let producers = fromList $ mapMaybe (\(n, d) => map (\step => (n, step)) (progressionProducer comparisons n d)) defs
      let consumers = fromList $ mapMaybe (\(n, d) => case d of
