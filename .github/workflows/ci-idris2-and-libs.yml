@@ -168,7 +168,8 @@ jobs:
 
   macos-bootstrap-chez:
     needs: [initialise, quick-check]
-    runs-on: macos-latest
+    # Hosted ARM64 jobs have repeatedly timed out before a runner was assigned.
+    runs-on: macos-15-intel
     if: |
       !contains(needs.initialise.outputs.commit_message, '[ci:')
       || contains(needs.initialise.outputs.commit_message, '[ci: macos]')
@@ -333,7 +334,7 @@ jobs:
 
   macos-self-host-chez:
     needs: macos-bootstrap-chez
-    runs-on: macos-latest
+    runs-on: macos-15-intel
     timeout-minutes: 45
     env:
       SCHEME: chez
