@@ -8,7 +8,7 @@ test Impossible impossible
 test2 : Not (MyEq Char String)
 test2 Impossible impossible
 
-test3 : Not (MyEq Type String)
+test3 : Not (MyEq {a = Type 1} Type (Type -> Type))
 test3 Impossible impossible
 
 test4 : Not (MyEq Type Nat)

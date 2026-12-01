@@ -1,4 +1,14 @@
 1/1: Building Y (Y.idr)
+Warning: Main.t was declared but never defined.
+
+Y:7:1--7:9
+ 3 |   constructor K
+ 4 |   a : Pair Type Type
+ 5 |   b : fst a -> Void
+ 6 |
+ 7 | t : Test
+     ^^^^^^^^
+
 Error: While processing right hand side of t. When unifying:
     Void
 and:
