@@ -29,6 +29,8 @@ def main():
     selection = parser.add_mutually_exclusive_group()
     selection.add_argument('--all', action='store_true', help='run every non-underscore RefC golden test')
     selection.add_argument('--safepoint-only', action='store_true', help='repeat just the standalone protocol harness')
+    parser.add_argument('--packed-bits64', action='store_true',
+                        help='build the runtime and generated code with the packed Bits64 ABI')
     parser.add_argument('--instrument-dependencies', action='store_true',
                         help='also rebuild support/c and C fixtures with validation flags')
     parser.add_argument('tests', nargs='*', default=DEFAULT)
@@ -58,6 +60,8 @@ def main():
     env['IDRIS2_PATH'] = os.pathsep.join(paths)
     cc = shlex.split(env.get('CC', 'cc'))
     flags = ['-O1', '-g', '-fno-omit-frame-pointer', '-I' + str(runtime)]
+    if args.packed_bits64:
+        flags += ['-DIDRIS2_REFC_PACKED_BITS64']
     cc_version = subprocess.check_output(cc + ['--version'], text=True)
     if 'Free Software Foundation' in cc_version:
         # Huge generated functions exceed GCC's debug-variable tracking limit.
@@ -127,7 +131,7 @@ def main():
         cc_wrapper.write_text('#!/bin/sh\nexec ' + shlex.join(cc + flags) + ' "$@"\n')
         cc_wrapper.chmod(0o755)
         env['IDRIS2_CC'] = str(cc_wrapper)
-        if args.instrument_dependencies:
+        if args.instrument_dependencies or args.packed_bits64:
             env['CC'] = str(cc_wrapper)
         # Never reuse a fixture left instrumented by a previous gate mode.
         env['MAKEFLAGS'] = env.get('MAKEFLAGS', '') + ' -B'

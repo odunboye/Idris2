@@ -1,0 +1,13 @@
+. ../../testutils.sh
+set -e
+
+root=$(cd ../../.. && pwd)
+runtime=${REFC_VALIDATION_RUNTIME:-"$root/support/refc"}
+support=${IDRIS2_REFC_SUPPORT_LIB:-"$root/support/c/libidris2_support.a"}
+idris2_no_clean --cg refc -o packed_bits64 Main.idr
+$VALGRIND ./build/exec/packed_bits64 1 4294967297 4611686018427387903 \
+  4611686018427387904 18446744073709551615
+${CC:-cc} ${CPPFLAGS:-} ${CFLAGS:-} -I"$root/support/refc" -I"$root/support/c" \
+  profile.c "$runtime/libidris2_refc.a" "$support" \
+  ${LDFLAGS:-} -lgmp -lpthread -o build/profile
+$VALGRIND ./build/profile

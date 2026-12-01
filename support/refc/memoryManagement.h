@@ -61,6 +61,11 @@ Value *idris2_mkDouble(double d);
 #define idris2_mkBool(x) (idris2_mkInt8(x))
 
 Value *idris2_mkBits32_Boxed(uint32_t i);
+/* A distinct symbol catches an archive/header mismatch at ordinary Bits64
+ * creation sites. Every object sharing RefC values must use the same ABI. */
+#if IDRIS2_REFC_HAS_PACKED_BITS64
+#define idris2_mkBits64 idris2_mkBits64_packed_abi
+#endif
 Value *idris2_mkBits64(uint64_t i);
 Value *idris2_mkInt32_Boxed(int32_t i);
 Value *idris2_mkInt64(int64_t i);

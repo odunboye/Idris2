@@ -91,7 +91,17 @@ actually an Int. But places like newReference/removeReference require this flag.
 #define idris2_vp_int_shift                                                    \
   ((sizeof(uintptr_t) >= 8 && sizeof(Value *) >= 8) ? 32 : 16)
 
-#define idris2_vp_to_Bits64(p) (((Value_Bits64 *)(p))->ui64)
+/* The packed profile uses a different Value ABI on 64-bit targets.
+ * Tag 01 is already used by the small integer and Char representations. */
+#if defined(IDRIS2_REFC_PACKED_BITS64) && UINTPTR_MAX == UINT64_MAX
+#define IDRIS2_REFC_HAS_PACKED_BITS64 1
+#define IDRIS2_REFC_BITS64_TAG ((uintptr_t)2)
+static inline int idris2_vp_is_packed_bits64(const Value *value) {
+  return ((uintptr_t)value & 3u) == IDRIS2_REFC_BITS64_TAG;
+}
+#else
+#define IDRIS2_REFC_HAS_PACKED_BITS64 0
+#endif
 
 #if !defined(UINTPTR_WIDTH)
 #define idris2_vp_to_Bits32(p)                                                 \
@@ -105,7 +115,7 @@ actually an Int. But places like newReference/removeReference require this flag.
 
 #elif UINTPTR_WIDTH >= 64
 // NOTE: We stole two bits from pointer. So, even if we have 64-bit CPU,
-//  Int64/Bits654 are not unboxable.
+//  A full-width Int64 or Bits64 cannot fit in a tagged value.
 #define idris2_vp_to_Bits32(p)                                                 \
   ((uint32_t)((uintptr_t)(p) >> idris2_vp_int_shift))
 #define idris2_vp_to_Int32(p) ((int32_t)((uintptr_t)(p) >> idris2_vp_int_shift))
@@ -137,6 +147,14 @@ typedef struct {
   Value_header header;
   uint64_t ui64;
 } Value_Bits64;
+
+static inline uint64_t idris2_vp_to_Bits64(const Value *value) {
+#if IDRIS2_REFC_HAS_PACKED_BITS64
+  if (idris2_vp_is_packed_bits64(value))
+    return (uint64_t)((uintptr_t)value >> 2);
+#endif
+  return ((const Value_Bits64 *)value)->ui64;
+}
 
 typedef struct {
   Value_header header;

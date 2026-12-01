@@ -889,7 +889,10 @@ mutual
                        pure ()
                    else do
                        tmpint <- getNewVarThatWillNotBeFreedAtEndOfBlock
-                       emit emptyFC "int64_t \{tmpint} = idris2_extractInt(\{sc'});"
+                       case alts of
+                           MkAConstAlt (B64 _) _ :: _ =>
+                               emit emptyFC "uint64_t \{tmpint} = idris2_vp_to_Bits64(\{sc'});"
+                           _ => emit emptyFC "int64_t \{tmpint} = idris2_extractInt(\{sc'});"
                        _ <- foldlC (\els, (MkAConstAlt c body) => do
                            emit emptyFC "\{els}if (\{tmpint} == \{const2Integer c 0}) {"
                            concaseBody env switchReturnVar "" [] body tailPosition

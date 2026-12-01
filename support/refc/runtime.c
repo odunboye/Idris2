@@ -244,6 +244,10 @@ void idris2_removeReuseConstructor(Value_Constructor *constr) {
 }
 
 int idris2_extractInt(Value *v) {
+#if IDRIS2_REFC_HAS_PACKED_BITS64
+  if (idris2_vp_is_packed_bits64(v))
+    return (int)idris2_vp_to_Bits64(v);
+#endif
   if (idris2_vp_is_unboxed(v))
     return (int)((uintptr_t)(v) >> idris2_vp_int_shift);
 

@@ -33,13 +33,31 @@ $(LIBTARGET): $(OBJS)
 	@$(CPP) $(CPPFLAGS) $< -MM -MT $(@:.d=.o) >$@
 
 
+# Keep the opt-in Value ABI and its dependencies out of the default archive.
+PACKED_BITS64_DIR := build/packed-bits64
+PACKED_BITS64_OBJECTS := $(SRCS:%.c=$(PACKED_BITS64_DIR)/%.o)
+
+.PHONY: build-packed-bits64
+build-packed-bits64: $(PACKED_BITS64_DIR)/$(LIBTARGET)
+
+$(PACKED_BITS64_DIR)/%.o: %.c
+	mkdir -p $(PACKED_BITS64_DIR)
+	$(CC) $(CPPFLAGS) $(CFLAGS) -DIDRIS2_REFC_PACKED_BITS64 -MMD -MP -c $< -o $@
+
+$(PACKED_BITS64_DIR)/$(LIBTARGET): $(PACKED_BITS64_OBJECTS)
+	$(AR) rc $@ $^
+	$(RANLIB) $@
+
+-include $(PACKED_BITS64_OBJECTS:.o=.d)
+
 .PHONY: clean
 clean:
-	$(RM) $(OBJS) $(LIBTARGET)
+	$(RM) $(OBJS) $(LIBTARGET) $(PACKED_BITS64_OBJECTS) \
+	  $(PACKED_BITS64_DIR)/$(LIBTARGET)
 
 .PHONY: cleandep
 cleandep: clean
-	$(RM) $(DEPS)
+	$(RM) $(DEPS) $(PACKED_BITS64_OBJECTS:.o=.d)
 
 
 .PHONY: check-warnings

@@ -1,0 +1,7 @@
+one
+bit 32 plus one
+tag limit
+first boxed
+maximum
+[2, 4294967298, 4611686018427387904, 4611686018427387905, 0]
+Bits64 ownership and representation: OK

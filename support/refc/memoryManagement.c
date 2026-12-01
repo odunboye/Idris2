@@ -112,6 +112,10 @@ Value *idris2_mkBits32_Boxed(uint32_t i) {
 }
 
 Value *idris2_mkBits64(uint64_t i) {
+#if IDRIS2_REFC_HAS_PACKED_BITS64
+  if (i <= (UINT64_MAX >> 2))
+    return (Value *)(uintptr_t)((i << 2) | IDRIS2_REFC_BITS64_TAG);
+#endif
   if (i < 100)
     return (Value *)&idris2_predefined_Bits64[i];
 
