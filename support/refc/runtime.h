@@ -14,6 +14,7 @@ void idris2_unlock_callback_allocator(void);
 void idris2_removeReuseConstructor(Value_Constructor *constr);
 
 Value *idris2_apply_closure(Value *, Value *arg);
+Value *idris2_apply_closure2(Value *, Value *first, Value *second);
 Value *idris2_tailcall_apply_closure(Value *_clos, Value *arg);
 Value *idris2_trampoline(Value *closure);
 

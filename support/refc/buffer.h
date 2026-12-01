@@ -11,13 +11,17 @@ typedef struct {
 
 void *newBuffer(int bytes);
 
-/* Used only by the abstract DenseBits64 module. The caller allocates the
- * exact byte extent, proves the index against it, and fills before publication. */
+/* Internal buffer primitives. The dense API proves the element index and
+ * fills the exact extent before publication. The frame decoder checks its
+ * complete fixed extent before issuing unchecked word loads. */
 void *idris2_newDenseBits64(int64_t bytes);
 uint64_t idris2_getDenseBits64(void *buffer, int64_t offset);
 void idris2_setDenseBits64(void *buffer, int64_t offset, uint64_t value);
 void *idris2_affineDenseBits64(int64_t bytes, uint64_t seed, uint64_t step);
 uint64_t idris2_sumDenseBits64(void *buffer, uint64_t initial);
+void *idris2_quadraticDenseBits64(int64_t bytes, uint64_t seed);
+void *idris2_generateDenseBits64(int64_t bytes, void *callback);
+uint64_t idris2_foldDenseBits64(void *buffer, void *callback, uint64_t initial);
 
 int getBufferSize(void *buffer);
 

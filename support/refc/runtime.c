@@ -221,6 +221,21 @@ Value *idris2_apply_closure(Value *_clos, Value *arg) {
   return idris2_trampoline(idris2_tailcall_apply_closure(_clos, arg));
 }
 
+Value *idris2_apply_closure2(Value *value, Value *first, Value *second) {
+  Value_Closure *clos = (Value_Closure *)value;
+  uint8_t arity = clos->arity;
+  uint8_t filled = clos->filled;
+  if (arity <= 16 && filled + 2 == arity) {
+    ClosureFun f = clos->f;
+    Value *args[16];
+    idris2_take_closure_args(clos, args);
+    args[filled] = first;
+    args[filled + 1] = second;
+    return idris2_trampoline(idris2_dispatch_closure(f, arity, args));
+  }
+  return idris2_apply_closure(idris2_apply_closure(value, first), second);
+}
+
 void idris2_removeReuseConstructor(Value_Constructor *constr) {
   if (!constr) {
     return;

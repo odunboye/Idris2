@@ -112,6 +112,34 @@ static void check_consuming_tail(void) {
 #endif
 }
 
+static Value *add_words(Value *initial, Value *item) {
+  uint64_t sum = idris2_vp_to_Bits64(initial) + idris2_vp_to_Bits64(item);
+  idris2_removeReference(initial);
+  idris2_removeReference(item);
+  return idris2_mkBits64(sum);
+}
+
+static Value *make_adder(Value *initial) {
+  Value_Closure *adder = idris2_mkClosure((ClosureFun)add_words, 2, 1);
+  adder->args[0] = initial;
+  return (Value *)adder;
+}
+
+static void check_apply_two_arguments(void) {
+  Value *callback = (Value *)idris2_mkClosure((ClosureFun)add_words, 2, 0);
+  Value *result = idris2_apply_closure2(callback, idris2_mkBits64(UINT64_MAX),
+                                      idris2_mkBits64(8));
+  assert(idris2_vp_to_Bits64(result) == 7);
+  idris2_removeReference(result);
+
+  /* The first application must run before applying the returned closure. */
+  callback = (Value *)idris2_mkClosure((ClosureFun)make_adder, 1, 0);
+  result = idris2_apply_closure2(callback, idris2_mkBits64(UINT64_MAX),
+                                idris2_mkBits64(8));
+  assert(idris2_vp_to_Bits64(result) == 7);
+  idris2_removeReference(result);
+}
+
 int main(void) {
   const uint64_t values[] = {
       0, 99, 100, UINT64_C(4294967297),
@@ -145,6 +173,7 @@ int main(void) {
   check_consuming_tail();
   check_acyclic_constructors();
   check_mixed_cycle();
+  check_apply_two_arguments();
   idris2_safepoint_unregister_mutator();
   puts("Bits64 ownership and representation: OK");
   return 0;

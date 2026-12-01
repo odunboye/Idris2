@@ -1,6 +1,7 @@
 #include "buffer.h"
 #include "idris2_config.h"
 #include "refc_util.h"
+#include "runtime.h"
 #include "safepoint.h"
 #include <string.h>
 
@@ -82,6 +83,48 @@ uint64_t idris2_sumDenseBits64(void *buffer, uint64_t initial) {
       initial += idris2_getDenseBits64(buffer, offset);
   }
   return initial;
+}
+
+void *idris2_quadraticDenseBits64(int64_t bytes, uint64_t seed) {
+  Buffer *buffer = idris2_newDenseBits64(bytes);
+  for (int64_t offset = 0; offset < bytes;) {
+    idris2_safepoint_poll();
+    int64_t end = offset + DENSE_CHUNK_BYTES;
+    if (end > bytes)
+      end = bytes;
+    for (; offset < end; offset += 8) {
+      const uint64_t index = (uint64_t)offset / 8;
+      idris2_setDenseBits64(buffer, offset, seed + index * index);
+    }
+  }
+  return buffer;
+}
+
+/* The FFI wrapper owns the callback and buffer for the whole call. Each
+ * invocation receives its own owned reference under RefC's ordinary ABI. */
+void *idris2_generateDenseBits64(int64_t bytes, void *callback) {
+  Buffer *buffer = idris2_newDenseBits64(bytes);
+  for (int64_t offset = 0; offset < bytes; offset += 8) {
+    idris2_safepoint_poll();
+    Value *word = idris2_apply_closure(idris2_newReference((Value *)callback),
+                                      idris2_mkInt64(offset / 8));
+    idris2_setDenseBits64(buffer, offset, idris2_vp_to_Bits64(word));
+    idris2_removeReference(word);
+  }
+  return buffer;
+}
+
+uint64_t idris2_foldDenseBits64(void *buffer, void *callback, uint64_t initial) {
+  const int64_t bytes = ((Buffer *)buffer)->size;
+  Value *acc = idris2_mkBits64(initial);
+  for (int64_t offset = 0; offset < bytes; offset += 8) {
+    idris2_safepoint_poll();
+    Value *word = idris2_mkBits64(idris2_getDenseBits64(buffer, offset));
+    acc = idris2_apply_closure2(idris2_newReference((Value *)callback), acc, word);
+  }
+  const uint64_t result = idris2_vp_to_Bits64(acc);
+  idris2_removeReference(acc);
+  return result;
 }
 
 static void assert_valid_range(Buffer *buf, int64_t offset, int64_t len) {

@@ -2927,7 +2927,7 @@ denseWordName name = NS (mkNamespace "Data.Buffer.DenseBits64") (UN (Basic name)
 
 -- After lifting, the callback has one index parameter and captures its
 -- seed (and optionally its stride). DenseIndex is represented by its Int.
-data DenseGenerator = UnitStep | CapturedStride Bool
+data DenseGenerator = UnitStep | CapturedStride Bool | Quadratic
 
 denseGenerator : ANFDef -> Maybe DenseGenerator
 denseGenerator (MkAFun [seed, index]
@@ -2947,6 +2947,13 @@ denseGenerator (MkAFun [first, second, index]
     else if usesScaled first && usesIndex second then Just (CapturedStride True)
     else if usesScaled second && usesIndex first then Just (CapturedStride False)
     else Nothing
+denseGenerator (MkAFun [seed, index]
+    (ALet _ castIndex (AOp _ Nothing (Cast IntType Bits64Type) [ALocal i])
+        (ALet _ squared (AOp _ Nothing (Mul Bits64Type) [ALocal a, ALocal b])
+            (AOp _ Nothing (Add Bits64Type) [ALocal left, ALocal right])))) =
+    if i == index && a == castIndex && b == castIndex &&
+       ((left == seed && right == squared) || (right == seed && left == squared))
+        then Just Quadratic else Nothing
 denseGenerator _ = Nothing
 
 denseArguments : DenseGenerator -> List AVar -> Maybe (Name, List AVar)
@@ -2955,6 +2962,8 @@ denseArguments UnitStep [seed] =
 denseArguments (CapturedStride firstSeed) [first, second] =
     if first == ANull || second == ANull then Nothing else
         Just (denseWordName "generateAffine", if firstSeed then [first, second] else [second, first])
+denseArguments Quadratic [seed] =
+    if seed == ANull then Nothing else Just (denseWordName "generateQuadratic", [seed])
 denseArguments _ _ = Nothing
 
 rewriteDenseGenerators : SortedMap Name DenseGenerator
@@ -2991,7 +3000,14 @@ specializeDenseGenerators defs =
     case (SortedMap.lookup (denseWordName "generateProgression") table,
           SortedMap.lookup (denseWordName "generateAffine") table) of
         (Just (MkAFun [_, _, _] _), Just (MkAFun [_, _, _, _] _)) =>
-            let targets = fromList $ mapMaybe (\(n, d) => map (n,) (denseGenerator d)) defs in
+            let quadraticAvailable = case SortedMap.lookup (denseWordName "generateQuadratic") table of
+                    Just (MkAFun [_, _, _] _) => True
+                    _ => False
+                classify : (Name, ANFDef) -> Maybe (Name, DenseGenerator)
+                classify (n, d) = case denseGenerator d of
+                    Just Quadratic => if quadraticAvailable then Just (n, Quadratic) else Nothing
+                    other => map (n,) other
+                targets = SortedMap.fromList (mapMaybe classify defs) in
             map (\(n, def) => case def of
                 MkAFun args body => (n, MkAFun args (rewriteDenseGenerators targets empty body))
                 _ => (n, def)) defs
@@ -3086,7 +3102,8 @@ compileExprWhole c s outputDir tm outfile = do
     coreLift_ $ mkdirAll outputDir
     let generator = denseWordName "generate"
     let helpers = [(generator, denseWordName "generateProgression"),
-                   (generator, denseWordName "generateAffine")]
+                   (generator, denseWordName "generateAffine"),
+                   (generator, denseWordName "generateQuadratic")]
     cdata <- getCompileDataWith {linkedHelpers = helpers} [] False ANF tm
     let defs = anf cdata
     generateCSourceFile defs outn

@@ -1,0 +1,9 @@
+. ../../testutils.sh
+set -e
+
+mkdir -p build/src/Data/Buffer
+cp ../../../libs/base/Data/Buffer/FrameHeader.idr build/src/Data/Buffer/
+cp Main.idr build/src/
+idris2_no_clean --source-dir build/src --cg refc -o frame_header build/src/Main.idr
+grep -q 'idris2_getDenseBits64(' build/exec/frame_header.c
+$VALGRIND ./build/exec/frame_header

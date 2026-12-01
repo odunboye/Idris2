@@ -5,9 +5,8 @@ mkdir -p build/src/Data/Buffer
 cp ../../../libs/base/Data/Buffer/DenseBits64.idr build/src/Data/Buffer/
 cp Main.idr Reject.idr build/src/
 idris2_no_clean --source-dir build/src --cg refc -o dense_bits64 build/src/Main.idr
-grep -q 'idris2_newDenseBits64(' build/exec/dense_bits64.c
+grep -q 'idris2_generateDenseBits64(' build/exec/dense_bits64.c
 grep -q 'idris2_getDenseBits64(' build/exec/dense_bits64.c
-grep -q 'idris2_setDenseBits64(' build/exec/dense_bits64.c
 grep -q 'idris2_affineDenseBits64(' build/exec/dense_bits64.c
 grep -q 'idris2_sumDenseBits64(' build/exec/dense_bits64.c
 if grep -q '^Value \*Data_Buffer_DenseBits64_foldWords' build/exec/dense_bits64.c; then
@@ -31,5 +30,7 @@ function_body Auto_strided | grep -q 'Data_Buffer_DenseBits64_generateAffine'
 if function_body Auto_progression | grep -q 'Auto_progression_0'; then
   exit 1
 fi
-function_body Auto_squares | grep -Eq 'Data_Buffer_DenseBits64_generate[(,]'
+function_body Auto_squares | grep -q 'Data_Buffer_DenseBits64_generateQuadratic'
+function_body Auto_cubes | grep -Eq 'Data_Buffer_DenseBits64_generate[(,]'
+grep -q 'idris2_foldDenseBits64(' build/exec/automatic_dense.c
 $VALGRIND ./build/exec/automatic_dense 5 18446744073709551615

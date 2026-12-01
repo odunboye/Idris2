@@ -31,25 +31,25 @@ index _ i = MkDenseIndex (cast (finToNat i))
          "node:lambda:(buf,offset)=>buf.readBigUInt64LE(offset)"
 prim__get : Buffer -> Int -> PrimIO Bits64
 
-%foreign "scheme:blodwen-buffer-setbits64"
-         "RefC:idris2_setDenseBits64"
-         "node:lambda:(buf,offset,value)=>buf.writeBigUInt64LE(value, offset)"
-prim__set : Buffer -> Int -> Bits64 -> PrimIO ()
-
 export %inline
 read : DenseBits64 n -> DenseIndex n -> IO Bits64
 read (MkDenseBits64 storage) (MkDenseIndex i) =
   primIO (prim__get storage (i * 8))
 
-%inline
-write : DenseBits64 n -> DenseIndex n -> Bits64 -> IO ()
-write (MkDenseBits64 storage) (MkDenseIndex i) value =
-  primIO (prim__set storage (i * 8) value)
+%foreign "scheme:blodwen-buffer-generatebits64"
+         "RefC:idris2_generateDenseBits64"
+         "node:lambda:(size,f)=>{const b=Buffer.allocUnsafe(size);for(let i=0;i<size;i+=8)b.writeBigUInt64LE(f(BigInt(i/8)),i);return b;}"
+prim__generate : Int -> (Int -> Bits64) -> PrimIO Buffer
 
-%foreign "scheme:blodwen-new-buffer"
-         "RefC:idris2_newDenseBits64"
-         "node:lambda:size=>Buffer.alloc(size)"
-prim__allocateUninitialized : Int -> PrimIO Buffer
+%foreign "scheme:blodwen-buffer-foldbits64"
+         "RefC:idris2_foldDenseBits64"
+         "node:lambda:(b,f,acc)=>{for(let i=0;i<b.length;i+=8)acc=f(acc)(b.readBigUInt64LE(i));return acc;}"
+prim__fold : Buffer -> (Bits64 -> Bits64 -> Bits64) -> Bits64 -> PrimIO Bits64
+
+%foreign "scheme:blodwen-buffer-quadraticbits64"
+         "RefC:idris2_quadraticDenseBits64"
+         "node:lambda:(size,seed)=>{const b=Buffer.allocUnsafe(size);for(let i=0;i<size;i+=8){const j=BigInt(i/8);b.writeBigUInt64LE(BigInt.asUintN(64,seed+j*j),i);}return b;}"
+prim__quadratic : Int -> Bits64 -> PrimIO Buffer
 
 %foreign "scheme:blodwen-buffer-affinebits64"
          "RefC:idris2_affineDenseBits64"
@@ -80,18 +80,8 @@ export
 generate : (n : Nat) -> (DenseIndex n -> Bits64) -> IO (Maybe (DenseBits64 n))
 generate n init = case byteCount n of
   Nothing => pure Nothing
-  Just bytes => do
-    storage <- primIO (prim__allocateUninitialized bytes)
-    let destination = MkDenseBits64 storage
-    fill destination n 0
-    pure (Just destination)
-  where
-    fill : DenseBits64 n -> Nat -> Int -> IO ()
-    fill destination Z offset = pure ()
-    fill destination (S remaining) offset = do
-      let i = MkDenseIndex offset
-      write destination i (init i)
-      fill destination remaining (offset + 1)
+  Just bytes => map (Just . MkDenseBits64) $
+    primIO (prim__generate bytes (\i => init (MkDenseIndex i)))
 
 ||| Encode a fixed two-word layout directly into its final storage.
 export %inline
@@ -103,13 +93,8 @@ pair first second =
 export
 foldWords : (n : Nat) -> (Bits64 -> Bits64 -> Bits64) -> Bits64 ->
             DenseBits64 n -> IO Bits64
-foldWords n step initial source = go n 0 initial
-  where
-    go : Nat -> Int -> Bits64 -> IO Bits64
-    go Z offset acc = pure acc
-    go (S remaining) offset acc = do
-      value <- read source (MkDenseIndex offset)
-      go remaining (offset + 1) (step acc value)
+foldWords _ step initial (MkDenseBits64 storage) =
+  primIO (prim__fold storage step initial)
 
 ||| Fill directly with seed, seed + step, and so on, modulo 2^64.
 export
@@ -123,6 +108,13 @@ generateAffine n seed step = case byteCount n of
 %noinline
 generateProgression : (n : Nat) -> Bits64 -> IO (Maybe (DenseBits64 n))
 generateProgression n seed = generateAffine n seed 1
+
+-- RefC uses this entry for a verified seed + index^2 callback.
+%noinline
+generateQuadratic : (n : Nat) -> Bits64 -> IO (Maybe (DenseBits64 n))
+generateQuadratic n seed = case byteCount n of
+  Nothing => pure Nothing
+  Just bytes => map (Just . MkDenseBits64) (primIO (prim__quadratic bytes seed))
 
 ||| Sum every word modulo 2^64, starting at the given accumulator.
 export %inline
