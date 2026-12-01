@@ -646,24 +646,24 @@ jobs:
     # N.B.:
     container: ghcr.io/stefan-hoeck/idris2-pack:latest
     steps:
-      - name: Checkout
+      - name: Checkout Idris2 CI files
+        uses: actions/checkout@v7
+      - name: Checkout algebra
         uses: actions/checkout@v7
         with:
-          repository: 'stefan-hoeck/idris2-pack'
-      # by default, pack uses the main idris2 head, not the current job's one
-      - name: Toml setup
+          repository: stefan-hoeck/idris2-algebra
+          ref: 45ebdcd6808e694994cb9639598bb27cad64df4b
+          path: ci-algebra
+      - name: Configure Pack for this commit
         run: |
-          { echo "[idris2]"
-            echo "url = \"https://github.com/${GITHUB_REPOSITORY}\""
-            echo "commit = \"${GITHUB_SHA}\""
-            echo "bootstrap  = true"
-            echo
-            echo "[custom.all.elab-util]"
-            echo 'type = "git"'
-            echo 'url = "https://github.com/odunboye/idris2-elab-util.git"'
-            echo 'commit = "a8c9fceefed3873d6a08862e09d1c067a593f579"'
-            echo 'ipkg = "elab-util.ipkg"'
-          } > pack.toml
+          git -C ci-algebra apply ../.github/patches/algebra-fin-bounds.patch
+          cat > pack.toml <<EOF
+          [idris2]
+          url = "https://github.com/${GITHUB_REPOSITORY}"
+          commit = "${GITHUB_SHA}"
+          bootstrap = true
+          EOF
+          cat .github/ci/pack-dependencies.toml >> pack.toml
       - name: Fetching bleeding-edge state of libraries
         run: pack --no-prompt switch HEAD
       - name: Build idris2-pack
@@ -687,35 +687,24 @@ jobs:
     strategy:
       fail-fast: false
     steps:
-      - name: Checkout
+      - name: Checkout Idris2 CI files
+        uses: actions/checkout@v7
+      - name: Checkout algebra
         uses: actions/checkout@v7
         with:
-          repository: 'idris-community/idris2-lsp'
-      - name: Toml setup
+          repository: stefan-hoeck/idris2-algebra
+          ref: 45ebdcd6808e694994cb9639598bb27cad64df4b
+          path: ci-algebra
+      - name: Configure Pack for this commit
         run: |
-          { echo "[idris2]"
-            echo "url = \"https://github.com/${GITHUB_REPOSITORY}\""
-            echo "commit = \"${GITHUB_SHA}\""
-            echo "bootstrap  = true"
-            echo
-            echo "[custom.all.elab-util]"
-            echo 'type = "git"'
-            echo 'url = "https://github.com/odunboye/idris2-elab-util.git"'
-            echo 'commit = "a8c9fceefed3873d6a08862e09d1c067a593f579"'
-            echo 'ipkg = "elab-util.ipkg"'
-            echo
-            echo "[custom.all.lsp-lib]"
-            echo 'type = "git"'
-            echo 'url = "https://github.com/odunboye/LSP-lib.git"'
-            echo 'commit = "7d25b1c5ff9611f1eea0f78a998eb34a195345e8"'
-            echo 'ipkg = "lsp-lib.ipkg"'
-            echo
-            echo "[custom.all.idris2-lsp]"
-            echo 'type = "git"'
-            echo 'url = "https://github.com/odunboye/idris2-lsp.git"'
-            echo 'commit = "9bbf98620370fdb9fc1954e063565931eacd3c9b"'
-            echo 'ipkg = "idris2-lsp.ipkg"'
-          } > pack.toml
+          git -C ci-algebra apply ../.github/patches/algebra-fin-bounds.patch
+          cat > pack.toml <<EOF
+          [idris2]
+          url = "https://github.com/${GITHUB_REPOSITORY}"
+          commit = "${GITHUB_SHA}"
+          bootstrap = true
+          EOF
+          cat .github/ci/pack-dependencies.toml >> pack.toml
       - name: Fetching bleeding-edge state of libraries
         run: pack --no-prompt switch HEAD
       # make sure pack is running the PR's Idris2 before building LSP

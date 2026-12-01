@@ -1,0 +1,32 @@
+--- a/src/Data/Prim/Bits16.idr
++++ b/src/Data/Prim/Bits16.idr
+@@ -198,3 +198,3 @@
+ export %inline
+-Cast Bits16 (Fin 0x10000) where
+-  cast x = bits16ToFinLTE x 0xffff @{LTE_MaxBits16 x}
++Cast Bits16 (Fin (S (cast MaxBits16))) where
++  cast x = bits16ToFinLTE x MaxBits16 @{LTE_MaxBits16 x}
+--- a/src/Data/Prim/Bits32.idr
++++ b/src/Data/Prim/Bits32.idr
+@@ -198,3 +198,3 @@
+ export %inline
+-Cast Bits32 (Fin 0x1_0000_0000) where
+-  cast x = bits32ToFinLTE x 0xffff_ffff @{LTE_MaxBits32 x}
++Cast Bits32 (Fin (S (cast MaxBits32))) where
++  cast x = bits32ToFinLTE x MaxBits32 @{LTE_MaxBits32 x}
+--- a/src/Data/Prim/Bits64.idr
++++ b/src/Data/Prim/Bits64.idr
+@@ -198,3 +198,3 @@
+ export %inline
+-Cast Bits64 (Fin 0x1_0000_0000_0000_0000) where
+-  cast x = bits64ToFinLTE x 0xffff_ffff_ffff_ffff @{LTE_MaxBits64 x}
++Cast Bits64 (Fin (S (cast MaxBits64))) where
++  cast x = bits64ToFinLTE x MaxBits64 @{LTE_MaxBits64 x}
+--- a/src/Data/Prim/Bits8.idr
++++ b/src/Data/Prim/Bits8.idr
+@@ -198,3 +198,3 @@
+ export %inline
+-Cast Bits8 (Fin 256) where
+-  cast x = bits8ToFinLTE x 255 @{LTE_MaxBits8 x}
++Cast Bits8 (Fin (S (cast MaxBits8))) where
++  cast x = bits8ToFinLTE x MaxBits8 @{LTE_MaxBits8 x}

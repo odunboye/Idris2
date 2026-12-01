@@ -1,0 +1,24 @@
+
+[custom.all.elab-util]
+type = "git"
+url = "https://github.com/odunboye/idris2-elab-util.git"
+commit = "a8c9fceefed3873d6a08862e09d1c067a593f579"
+ipkg = "elab-util.ipkg"
+
+# The CI checkout uses symbolic Fin bounds to avoid normalizing huge Nats.
+[custom.all.algebra]
+type = "local"
+path = "ci-algebra"
+ipkg = "algebra.ipkg"
+
+[custom.all.lsp-lib]
+type = "git"
+url = "https://github.com/odunboye/LSP-lib.git"
+commit = "7d25b1c5ff9611f1eea0f78a998eb34a195345e8"
+ipkg = "lsp-lib.ipkg"
+
+[custom.all.idris2-lsp]
+type = "git"
+url = "https://github.com/odunboye/idris2-lsp.git"
+commit = "9bbf98620370fdb9fc1954e063565931eacd3c9b"
+ipkg = "idris2-lsp.ipkg"
