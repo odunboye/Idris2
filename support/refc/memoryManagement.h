@@ -162,6 +162,31 @@ static inline Value *idris2_listHead(const Value *value, int used) {
   return node->args[0];
 }
 
+/* The caller proves the head is Bits64. This read never constructs a
+ * temporary Value, including for full-width inline heads. */
+static inline uint64_t idris2_listHeadBits64(const Value_Constructor *node) {
+#if IDRIS2_REFC_HAS_PACKED_BITS64
+  if (idris2_hasInlineListHead((const Value *)node)) {
+    uint64_t payload;
+    memcpy(&payload, &node->args[0], sizeof payload);
+    return payload;
+  }
+#endif
+  return idris2_vp_to_Bits64(node->args[0]);
+}
+
+/* Consume one list reference and return an owned tail. An exclusive node
+ * transfers its edge; with a shared node the original edge stays intact. */
+static inline Value *idris2_consumeListTail(Value_Constructor *node) {
+  Value *tail = node->args[1];
+  if (atomic_load_explicit(&node->header.refCounter, memory_order_acquire) == 1)
+    node->args[1] = NULL;
+  else
+    idris2_newReference(tail);
+  idris2_removeReference((Value *)node);
+  return tail;
+}
+
 static inline void idris2_retainListHead(const Value *node, Value *head) {
   if (!idris2_hasInlineListHead(node))
     idris2_newReference(head);

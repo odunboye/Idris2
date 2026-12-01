@@ -11,6 +11,14 @@ matching can read both node layouts, so a list can pass through polymorphic
 Idris code without a layout conversion. A consumer materializes a separate
 `Bits64` value only when it uses the head.
 
+A first-order, tail-recursive consumer can also keep its `Bits64`
+accumulator in a C scalar and read the head directly. RefC selects that
+worker when the empty case returns the accumulator and the nonempty case
+computes a supported scalar update before recursing on the unchanged tail.
+The worker reads either list layout, and its boxed entry point remains
+compatible with ordinary RefC calls. The polymorphic Prelude `sum` still
+uses its generic fold.
+
 Build the separate archive from the repository root.
 
 ```sh

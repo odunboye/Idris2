@@ -1809,6 +1809,47 @@ declaredBits64Args (Bind _ _ (Pi _ rig _ ty) scope) =
         _ => False) :: declaredBits64Args scope
 declaredBits64Args _ = []
 
+-- Recognize a first-order fold by its ANF, not by the source function
+-- name. The scalar planner checks every computation in the update and
+-- refuses any use of the list pointer or any boxed/effectful operation.
+bits64FoldUpdate : Name -> Int -> Bool -> ANF -> Maybe ANF
+bits64FoldUpdate self tail listFirst (ALet fc i value body) =
+    map (ALet fc i value) (bits64FoldUpdate self tail listFirst body)
+bits64FoldUpdate self tail listFirst (AAppName fc Nothing name [ALocal a, ALocal b]) =
+    if name /= self then Nothing else
+        let next : Int = if listFirst then a else b
+            acc : Int = if listFirst then b else a in
+        if next == tail then Just (AV fc (ALocal acc)) else Nothing
+bits64FoldUpdate _ _ _ _ = Nothing
+
+bits64FoldBranches : List AConAlt -> Maybe (Int, Int, Int, ANF)
+bits64FoldBranches
+    [MkAConAlt _ NIL _ [] (AV _ (ALocal base)), MkAConAlt _ CONS _ [head, tail] step] =
+        Just (base, head, tail, step)
+bits64FoldBranches
+    [MkAConAlt _ CONS _ [head, tail] step, MkAConAlt _ NIL _ [] (AV _ (ALocal base))] =
+        Just (base, head, tail, step)
+bits64FoldBranches _ = Nothing
+
+bits64Fold : SortedMap Name (PrimType, String) -> Name -> List Int -> ANF
+          -> Maybe (Int, Int, Int, ScalarPlan)
+bits64Fold comparisons self [a, b] (AConCase _ (ALocal list) alts Nothing) = do
+    (acc, listFirst) <- if list == a then Just (b, True)
+                      else if list == b then Just (a, False) else Nothing
+    (base, head, tail, step) <- bits64FoldBranches alts
+    if base /= acc then Nothing else do
+        update <- bits64FoldUpdate self tail listFirst step
+        let scalarVars = fromList [(acc, Number Bits64Type), (head, Number Bits64Type)]
+        plan <- scalarPlan comparisons self [] Bits64Type scalarVars update
+        -- Both inputs must have typed uses. The NIL branch alone does not
+        -- prove the runtime representation of an accumulator or a head.
+        if plan.rep == Number Bits64Type &&
+           scalarEvidence comparisons Bits64Type acc update &&
+           scalarEvidence comparisons Bits64Type head update
+            then Just (list, acc, head, plan)
+            else Nothing
+bits64Fold _ _ _ _ = Nothing
+
 createCFunctions : {auto c : Ref Ctxt Defs}
                 -> {auto a : Ref ArgCounter Nat}
                 -> {auto _ : Ref ConstDef (SortedMap Constant ConstDef)}
@@ -1862,7 +1903,31 @@ createCFunctions comparisons n (MkAFun args anf) = do
             emit EmptyFC "return (Value*)idris2_mk\{cPrimType ty}(\{worker}(\{showSep ", " unboxedArgs}));"
             decreaseIndentation
             emit EmptyFC "}\n"
-        Nothing => emitBoxedFunction fullName fn args anf
+        Nothing => case bits64Fold comparisons fullName args anf of
+            Just (list, acc, head, plan) => do
+                let worker = "__idris2_refc_list_" ++ cName fullName
+                let listVar = varName (ALocal list)
+                let accVar = varName (ALocal acc)
+                let headVar = varName (ALocal head)
+                emit EmptyFC "static uint64_t \{worker}(Value *\{listVar}, uint64_t \{accVar}) {"
+                emit EmptyFC "    while (\{listVar}) {"
+                emit EmptyFC "        idris2_safepoint_poll();"
+                emit EmptyFC "        Value_Constructor *node = (Value_Constructor *)\{listVar};"
+                emit EmptyFC "        uint64_t \{headVar} = idris2_listHeadBits64(node);"
+                emit EmptyFC "        \{listVar} = idris2_consumeListTail(node);"
+                traverse_ (emit EmptyFC . ("        " ++)) (plan.emitTo (Just accVar))
+                emit EmptyFC "    }"
+                emit EmptyFC "    return \{accVar};"
+                emit EmptyFC "}"
+                emit EmptyFC fn
+                emit EmptyFC "{"
+                increaseIndentation
+                emit EmptyFC "uint64_t scalar_acc = idris2_vp_to_Bits64(\{accVar});"
+                removeVars [accVar]
+                emit EmptyFC "return idris2_mkBits64(\{worker}(\{listVar}, scalar_acc));"
+                decreaseIndentation
+                emit EmptyFC "}\n"
+            Nothing => emitBoxedFunction fullName fn args anf
 
   where
     emitBoxedFunction : Name -> String -> List Int -> ANF -> Core ()

@@ -12,8 +12,16 @@ classify 4611686018427387904 = "first boxed"
 classify 18446744073709551615 = "maximum"
 classify _ = "other"
 
-singleton : Bits64 -> List Bits64
-singleton value = [value]
+singletonBits : Bits64 -> List Bits64
+singletonBits value = [value]
+
+sumBits : List Bits64 -> Bits64 -> Bits64
+sumBits [] acc = acc
+sumBits (value :: rest) acc = sumBits rest (acc + value)
+
+subtractBits : Bits64 -> List Bits64 -> Bits64
+subtractBits acc [] = acc
+subtractBits acc (value :: rest) = subtractBits (acc - value) rest
 
 -- Exercise polymorphic list consumers on a node built by a monomorphic
 -- producer. The input comes from argv so elaboration cannot fold the value.
@@ -26,5 +34,10 @@ main = do
   shared <- readIORef cell
   printLn $ map (\v => v + 1) shared
   case raw of
-    _ :: value :: _ => printLn (singleton (cast value))
+    _ :: value :: _ => do
+      let mixed = singletonBits (cast value) ++ shared
+      printLn $ singletonBits (cast value)
+      printLn $ sumBits mixed 0
+      printLn $ subtractBits 0 mixed
+      printLn mixed
     _ => pure ()
