@@ -1,0 +1,31 @@
+. ../../testutils.sh
+set -e
+
+export IDRIS2_CPPFLAGS="${IDRIS2_CPPFLAGS:-} -I."
+idris2_no_clean --cg refc -o field_workers Main.idr
+
+function_body() {
+  awk -v name="$1" '
+    $0 == "Value *" name { definition = ++seen == 2 }
+    definition { print; if ($0 == "}") exit }
+  ' build/exec/field_workers.c
+}
+
+for function in Main_direct Main_sharedField Main_directHandles; do
+  body=$(function_body "$function")
+  if ! printf '%s\n' "$body" | grep -q '__idris2_refc_fields_'; then
+    echo "No field worker call in $function" >&2
+    exit 1
+  fi
+  if printf '%s\n' "$body" | grep -Eq 'newConstructor|newBits64Cons'; then
+    echo "Unexpected record allocation in $function" >&2
+    exit 1
+  fi
+done
+
+for function in Main_unusedField Main_sharedRecord; do
+  body=$(function_body "$function")
+  printf '%s\n' "$body" | grep -q 'idris2_newConstructor'
+done
+
+$VALGRIND ./build/exec/field_workers left right

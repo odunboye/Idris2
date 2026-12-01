@@ -2036,16 +2036,18 @@ createCFunctions : {auto c : Ref Ctxt Defs}
                 -> {auto sd : Ref StructDecls (SortedMap String (List (String, CFType)))}
                 -> {auto cb : Ref CallbackDecls (SortedMap String (List CFType, CFType, Bool))}
                 -> {default [] additionalFFILangs : List String}
+                -> {default False internalWorker : Bool}
                 -> SortedMap Name (PrimType, String)
                 -> SortedMap Name Bits64
                 -> SortedMap Name FusionConsumer
                 -> Name
                 -> ANFDef
                 -> Core ()
-createCFunctions comparisons producers consumers n (MkAFun args anf) = do
+createCFunctions {internalWorker} comparisons producers consumers n (MkAFun args anf) = do
     let nargs = length args
     fullName <- getFullName n
-    let fn = "Value *\{cName fullName}"
+    let linkage = if internalWorker then "static " else ""
+    let fn = linkage ++ "Value *\{cName fullName}"
             ++ (if nargs == 0 then "(void)"
                else if nargs > MaxExtractFunArgs then "(Value *var_arglist[\{show nargs}])"
                else ("\n(\n" ++ (showSep "\n" $ addCommaToList (map (\i =>  "  Value * var_" ++ (show i)) args))) ++ "\n)")
@@ -2444,6 +2446,84 @@ removeTemporaryConstructors (MkAFun args body) =
     MkAFun args (eliminateTemporaryConstructors empty body)
 removeTemporaryConstructors def = def
 
+record FieldWorker where
+    constructor MkFieldWorker
+    workerName : Name
+    constructorName : Name
+    constructorInfo : ConInfo
+    constructorTag : Maybe Int
+    fieldArgs : List Int
+    body : ANF
+
+-- Match only unary entries that immediately unpack one constructor. Keep the
+-- boxed entry untouched for callers that already have a materialized value.
+fieldWorker : SortedSet String -> Name -> ANFDef -> Maybe FieldWorker
+fieldWorker occupied name
+    (MkAFun [arg] (AConCase _ (ALocal scrutinee)
+        [MkAConAlt con info tag fields selected] Nothing)) = do
+    let worker = MN ("__idris2_refc_fields_" ++ cName name) 0
+    let used = freeVariables selected
+    if arg /= scrutinee || contains (cName worker) occupied ||
+       info == NIL || info == NOTHING || info == ZERO || info == UNIT ||
+       length fields < 2 || length fields > MaxExtractFunArgs ||
+       contains (ALocal arg) used || not (all (\i => contains (ALocal i) used) fields)
+       then Nothing
+       else Just (MkFieldWorker worker con info tag fields selected)
+fieldWorker _ _ _ = Nothing
+
+data FieldWorkersUsed : Type where
+
+specializeFieldCalls : {auto used : Ref FieldWorkersUsed (SortedMap Name ANFDef)}
+                    -> SortedMap Name FieldWorker -> ANF -> Core ANF
+specializeFieldCalls candidates = go where
+    specialize : Int -> ANF -> ANF -> Maybe (FieldWorker, ANF)
+    specialize var value (AAppName fc Nothing callee [ALocal arg]) = do
+        worker <- lookup callee candidates
+        (con, info, tag, fields, rebuild) <- constructorValue value
+        if var /= arg || con /= worker.constructorName || info /= worker.constructorInfo ||
+           tag /= worker.constructorTag || length fields /= length worker.fieldArgs ||
+           elem ANull fields
+            then Nothing
+            else Just (worker, rebuild (AAppName fc Nothing worker.workerName fields))
+    specialize _ _ _ = Nothing
+
+    rewriteDefault : Maybe ANF -> Core (Maybe ANF)
+    go : ANF -> Core ANF
+    go (ALet fc var value body) =
+        case specialize var value body of
+            Just (worker, call) => do
+                update FieldWorkersUsed (insert worker.workerName (MkAFun worker.fieldArgs worker.body))
+                go call
+            Nothing => pure (ALet fc var !(go value) !(go body))
+    go (AConCase fc sc alts def) = do
+        alts' <- traverse (\(MkAConAlt name info tag args body) =>
+            pure (MkAConAlt name info tag args !(go body))) alts
+        pure (AConCase fc sc alts' !(rewriteDefault def))
+    go (AConstCase fc sc alts def) = do
+        alts' <- traverse (\(MkAConstAlt constant body) =>
+            pure (MkAConstAlt constant !(go body))) alts
+        pure (AConstCase fc sc alts' !(rewriteDefault def))
+    go leaf = pure leaf
+
+    rewriteDefault Nothing = pure Nothing
+    rewriteDefault (Just body) = pure (Just !(go body))
+
+-- Workers have translation-unit-local linkage. Only specialize when the
+-- whole-program ANF is available and emit only workers reached by rewrites.
+specializeFieldFunctions : {auto c : Ref Ctxt Defs}
+                        -> Bool -> List (Name, ANFDef) -> Core (List (Name, ANFDef), List (Name, ANFDef))
+specializeFieldFunctions False defs = pure (defs, [])
+specializeFieldFunctions True defs = do
+    named <- traverse (\(n, d) => pure (n, !(getFullName n), d)) defs
+    let occupied = fromList (map (\(_, full, _) => cName full) named)
+    let candidates = fromList $ mapMaybe (\(n, full, d) => map (n,) (fieldWorker occupied full d)) named
+    if null (SortedMap.toList candidates) then pure (defs, []) else do
+        _ <- newRef FieldWorkersUsed empty
+        rewritten <- traverse (\(n, d) => case d of
+            MkAFun args body => pure (n, MkAFun args !(specializeFieldCalls candidates body))
+            _ => pure (n, d)) defs
+        pure (rewritten, SortedMap.toList !(get FieldWorkersUsed))
+
 export
 generateCSourceFile : {auto c : Ref Ctxt Defs}
                    -> {default [] additionalFFILangs : List String}
@@ -2460,7 +2540,8 @@ generateCSourceFile originalDefs outn =
      _ <- newRef IndentLevel 0
      _ <- newRef StructDecls (the (SortedMap String (List (String, CFType))) empty)
      _ <- newRef CallbackDecls (the (SortedMap String (List CFType, CFType, Bool)) empty)
-     let defs = map (\(name, def) => (name, removeTemporaryConstructors def)) originalDefs
+     let simplified = map (\(name, def) => (name, removeTemporaryConstructors def)) originalDefs
+     (defs, workers) <- specializeFieldFunctions withMain simplified
      let comparisons = fromList $ mapMaybe (\(n, d) => map (\pair => (n, pair)) (comparisonBody d)) defs
      let producers = fromList $ mapMaybe (\(n, d) => map (\step => (n, step)) (progressionProducer comparisons n d)) defs
      let consumers = fromList $ mapMaybe (\(n, d) => case d of
@@ -2469,6 +2550,8 @@ generateCSourceFile originalDefs outn =
                  Just (n, (head' args == Just list, acc, head, plan.emitTo . Just))
              _ => Nothing) defs
      traverse_ (uncurry $ createCFunctions {additionalFFILangs} comparisons producers consumers) defs
+     traverse_ (uncurry $ createCFunctions {additionalFFILangs, internalWorker = True}
+                 comparisons producers consumers) workers
      emitCallbackCode
      -- Wave 7, Item 5: warn when CFFun callbacks were collected but libffi is
      -- absent.  The generated idris2_make_cb_* stubs compile cleanly but call
