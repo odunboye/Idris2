@@ -224,6 +224,9 @@ constantName = \case
 ReuseMap = SortedMap Name String
 Owned = SortedSet AVar
 
+FusionConsumer : Type
+FusionConsumer = (Bool, Int, Int, String -> List String)
+
 ||| Environment for precise reference counting.
 ||| If variable borrowed (that is, it is not in the owned set) when used, call a function idris2_newReference.
 ||| If variable owned, then use it directly.
@@ -236,6 +239,9 @@ record Env where
   immortalLocals : SortedSet AVar
   primitiveComparisons : SortedMap Name (PrimType, String)
   bits64Locals : SortedSet AVar
+  nilLocals : SortedSet AVar
+  fusionProducers : SortedMap Name Bits64
+  fusionConsumers : SortedMap Name FusionConsumer
 
 -- Each ANF let binder has a distinct local number within a function.
 -- Save its continuation's free variables while walking bottom-up, so
@@ -636,6 +642,35 @@ addReuseConstructor reuseMap sc conName headFieldName conArgs consts shouldDrop 
             then emit EmptyFC "idris2_retainListHead(\{sc}, \{field});"
             else dupVars [field]
 
+-- Only a syntactically empty list, including a local binding inside
+-- the producer expression, can seed a fused pipeline.
+fusionProducerCall : SortedSet AVar -> ANF -> Maybe (Name, AVar, AVar)
+fusionProducerCall nils (ALet _ i (ACon _ _ NIL _ []) body) =
+    fusionProducerCall (insert (ALocal i) nils) body
+fusionProducerCall nils (AAppName _ Nothing name [count, seed, initial]) =
+    if initial == ANull || contains initial nils then Just (name, count, seed) else Nothing
+fusionProducerCall _ _ = Nothing
+
+fusionConsumerCall : Int -> ANF -> Maybe (Name, Bool, AVar)
+fusionConsumerCall list (AAppName _ Nothing name [a, b]) =
+    if a == ALocal list && b /= a then Just (name, True, b)
+    else if b == ALocal list && a /= b then Just (name, False, a) else Nothing
+fusionConsumerCall _ _ = Nothing
+
+-- Matching the whole let plus its continuation proves single consumption.
+-- Both callees were checked independently before creating this plan.
+fusionCall : Env -> Int -> ANF -> ANF
+           -> Maybe (AVar, AVar, AVar, Bits64, Int, Int, String -> List String)
+fusionCall env list value body = do
+    (producer, count, seed) <- fusionProducerCall env.nilLocals value
+    (consumer, listFirst, initial) <- fusionConsumerCall list body
+    if initial == ANull || count == ANull || seed == ANull then Nothing else do
+        step <- lookup producer env.fusionProducers
+        (wantFirst, acc, head, emitUpdate) <- lookup consumer env.fusionConsumers
+        if listFirst == wantFirst
+            then Just (count, seed, initial, step, acc, head, emitUpdate)
+            else Nothing
+
 mutual
     concaseBody : {auto a : Ref ArgCounter Nat}
                  -> {auto e : Ref EnvTracker Env}
@@ -666,7 +701,38 @@ mutual
                -> {auto e : Ref EnvTracker Env}
                -> {auto _ : Ref ConstDef (SortedMap Constant ConstDef)}
                -> Env -> FC -> Int -> ANF -> ANF -> TailPositionStatus -> Core String
-    ordinaryLet env fc var value body tailPosition = do
+    ordinaryLet env fc var value body tailPosition =
+        case fusionCall env var value body of
+            Just (count, seed, initial, step, acc, head, emitUpdate) => do
+                k <- getNextCounter
+                let n = "fused_count_" ++ k
+                let x = "fused_head_" ++ k
+                let result = "fused_acc_" ++ k
+                emit fc "uint64_t \{n} = idris2_vp_to_Bits64(\{varName count});"
+                emit fc "uint64_t \{x} = idris2_vp_to_Bits64(\{varName seed});"
+                emit fc "uint64_t \{result} = idris2_vp_to_Bits64(\{varName initial});"
+                let consumed = difference (intersection env.owned (fromList [count, seed, initial])) env.immortalLocals
+                removeVars (map varName $ Prelude.toList consumed)
+                let delta = "UINT64_C(\{show step})"
+                emit fc "\{x} += (\{n} - UINT64_C(1)) * \{delta};"
+                emit fc "for (; \{n} != 0; --\{n}, \{x} -= \{delta}) {"
+                increaseIndentation
+                emit fc "idris2_safepoint_poll();"
+                emit fc "uint64_t \{varName (ALocal acc)} = \{result};"
+                emit fc "uint64_t \{varName (ALocal head)} = \{x};"
+                traverse_ (emit fc) (emitUpdate result)
+                decreaseIndentation
+                emit fc "}"
+                pure "idris2_mkBits64(\{result})"
+            Nothing => ordinaryBoxedLet env fc var value body tailPosition
+
+    ordinaryBoxedLet : {auto a : Ref ArgCounter Nat}
+                    -> {auto oft : Ref OutfileText Output}
+                    -> {auto il : Ref IndentLevel Nat}
+                    -> {auto e : Ref EnvTracker Env}
+                    -> {auto _ : Ref ConstDef (SortedMap Constant ConstDef)}
+                    -> Env -> FC -> Int -> ANF -> ANF -> TailPositionStatus -> Core String
+    ordinaryBoxedLet env fc var value body tailPosition = do
         let usedVars = case lookup var env.letBodyUses of
                 Just cached => cached
                 Nothing => freeVariables body
@@ -682,8 +748,11 @@ mutual
         let known = if immortalLiteral value then insert (ALocal var) env.immortalLocals else env.immortalLocals
         let bits = if isBits64Value env.bits64Locals value
                        then insert (ALocal var) env.bits64Locals else env.bits64Locals
+        let nils : SortedSet AVar = case value of
+                ACon _ _ NIL _ [] => insert (ALocal var) env.nilLocals
+                _ => env.nilLocals
         put EnvTracker ({ owned := owned', reuseMap $= (`differenceMap` usedCons),
-                          immortalLocals := known, bits64Locals := bits } env)
+                          immortalLocals := known, bits64Locals := bits, nilLocals := nils } env)
         cStatementsFromANF body tailPosition
 
     boxedNamedCall : {auto a : Ref ArgCounter Nat}
@@ -1903,6 +1972,51 @@ bits64Builder comparisons self params@[_, _, _] anf =
             if builds then Just (list, code) else Nothing) params
 bits64Builder _ _ _ _ = Nothing
 
+-- The first producer admitted to fusion prepends an arithmetic
+-- progression. For n elements its first list head is seed+(n-1)*step.
+-- Enumerating backwards preserves traversal order for noncommutative folds.
+countdownComparison : SortedMap Name (PrimType, String) -> Int -> ANF -> Bool
+countdownComparison comparisons count
+    (ALet _ zero (APrimVal _ (B64 0)) (AAppName _ Nothing eq [ALocal lhs, ALocal rhs])) =
+        lhs == count && rhs == zero && lookup eq comparisons == Just (Bits64Type, "==")
+countdownComparison _ _ _ = False
+
+literalUpdate : Bool -> Int -> ANF -> Maybe Bits64
+literalUpdate True source
+    (ALet _ literal (APrimVal _ (B64 k)) (AOp _ Nothing (Sub Bits64Type) [ALocal a, ALocal b])) =
+        if source == a && literal == b then Just k else Nothing
+literalUpdate False source
+    (ALet _ literal (APrimVal _ (B64 k)) (AOp _ Nothing (Add Bits64Type) [ALocal a, ALocal b])) =
+        if source == a && literal == b then Just k else Nothing
+literalUpdate _ _ _ = Nothing
+
+progressionStep : Name -> Int -> Int -> Int -> ANF -> Maybe Bits64
+progressionStep self n seed list
+    (ALet _ nextN decrement
+        (ALet _ nextSeed increment (ALet _ node (ACon _ _ CONS (Just 1) [ALocal h, ALocal t])
+            (AAppName _ Nothing name [ALocal a, ALocal b, ALocal c])))) =
+        if self == name && n /= seed && h == seed && t == list &&
+           a == nextN && b == nextSeed && c == node && literalUpdate True n decrement == Just 1
+            then literalUpdate False seed increment
+            else Nothing
+progressionStep _ _ _ _ _ = Nothing
+
+progressionBranches : Name -> Int -> Int -> Int -> List AConstAlt -> Maybe Bits64
+progressionBranches self n seed list
+    [MkAConstAlt one (AV _ (ALocal done)), MkAConstAlt zero step] =
+        if show one == "1" && show zero == "0" && done == list
+            then progressionStep self n seed list step
+            else Nothing
+progressionBranches _ _ _ _ _ = Nothing
+
+progressionProducer : SortedMap Name (PrimType, String) -> Name -> ANFDef -> Maybe Bits64
+progressionProducer comparisons self
+    (MkAFun [n, seed, list] (ALet _ cond test (AConstCase _ (ALocal sc) alts Nothing))) =
+        if cond == sc && countdownComparison comparisons n test
+            then progressionBranches self n seed list alts
+            else Nothing
+progressionProducer _ _ _ = Nothing
+
 createCFunctions : {auto c : Ref Ctxt Defs}
                 -> {auto a : Ref ArgCounter Nat}
                 -> {auto _ : Ref ConstDef (SortedMap Constant ConstDef)}
@@ -1914,10 +2028,12 @@ createCFunctions : {auto c : Ref Ctxt Defs}
                 -> {auto cb : Ref CallbackDecls (SortedMap String (List CFType, CFType, Bool))}
                 -> {default [] additionalFFILangs : List String}
                 -> SortedMap Name (PrimType, String)
+                -> SortedMap Name Bits64
+                -> SortedMap Name FusionConsumer
                 -> Name
                 -> ANFDef
                 -> Core ()
-createCFunctions comparisons n (MkAFun args anf) = do
+createCFunctions comparisons producers consumers n (MkAFun args anf) = do
     let nargs = length args
     fullName <- getFullName n
     let fn = "Value *\{cName fullName}"
@@ -2036,7 +2152,7 @@ createCFunctions comparisons n (MkAFun args anf) = do
               else []
         let inferred = filter (\i => scalarEvidence comparisons Bits64Type i anf) args
         let bits = fromList (map ALocal (matching ++ inferred))
-        _ <- newRef EnvTracker (MkEnv bodyFreeVars empty letUses empty comparisons bits)
+        _ <- newRef EnvTracker (MkEnv bodyFreeVars empty letUses empty comparisons bits empty producers consumers)
         result <- cStatementsFromANF anf position
         case constructorTail of
             True => do
@@ -2053,17 +2169,17 @@ createCFunctions comparisons n (MkAFun args anf) = do
         pure ()
 
 
-createCFunctions comparisons n (MkACon Nothing _ _) = do
+createCFunctions comparisons producers consumers n (MkACon Nothing _ _) = do
   let n' = cName n
   update FunctionDefinitions $ \otherDefs => "char const idris2_constr_\{n'}[];" :: otherDefs
   emit EmptyFC "char const idris2_constr_\{n'}[] = \{cStringQuoted $ show n};"
   pure ()
 
-createCFunctions comparisons n (MkACon tag arity nt) = do
+createCFunctions comparisons producers consumers n (MkACon tag arity nt) = do
   emit EmptyFC $ ( "// \{show n} Constructor tag " ++ show tag ++ " arity " ++ show arity) -- Nothing to compile here
 
 
-createCFunctions comparisons n (MkAForeign ccs fargs ret) = do
+createCFunctions comparisons producers consumers n (MkAForeign ccs fargs ret) = do
   -- Collect CFStruct types for struct descriptor codegen (always).
   let allStructs = foldl (\m, ft => mergeWith const m (collectCFStructs ft))
                          empty (ret :: fargs)
@@ -2190,7 +2306,7 @@ createCFunctions comparisons n (MkAForeign ccs fargs ret) = do
        in Just (var, args, result, hw)
     callbackArg _ = Nothing
 
-createCFunctions comparisons n (MkAError exp) = throw $ InternalError "[refc] Error with expression: \{show exp}"
+createCFunctions comparisons producers consumers n (MkAError exp) = throw $ InternalError "[refc] Error with expression: \{show exp}"
 -- not really total but this way this internal error does not contaminate everything else
 
 
@@ -2274,7 +2390,13 @@ generateCSourceFile defs outn =
      _ <- newRef StructDecls (the (SortedMap String (List (String, CFType))) empty)
      _ <- newRef CallbackDecls (the (SortedMap String (List CFType, CFType, Bool)) empty)
      let comparisons = fromList $ mapMaybe (\(n, d) => map (\pair => (n, pair)) (comparisonBody d)) defs
-     traverse_ (uncurry $ createCFunctions {additionalFFILangs} comparisons) defs
+     let producers = fromList $ mapMaybe (\(n, d) => map (\step => (n, step)) (progressionProducer comparisons n d)) defs
+     let consumers = fromList $ mapMaybe (\(n, d) => case d of
+             MkAFun args anf => do
+                 (list, acc, head, plan) <- bits64Fold comparisons n args anf
+                 Just (n, (head' args == Just list, acc, head, plan.emitTo . Just))
+             _ => Nothing) defs
+     traverse_ (uncurry $ createCFunctions {additionalFFILangs} comparisons producers consumers) defs
      emitCallbackCode
      -- Wave 7, Item 5: warn when CFFun callbacks were collected but libffi is
      -- absent.  The generated idris2_make_cb_* stubs compile cleanly but call

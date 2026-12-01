@@ -27,6 +27,13 @@ buildBits : Bits64 -> Bits64 -> List Bits64 -> List Bits64
 buildBits n seed acc =
   if n == 0 then acc else buildBits (n - 1) (seed + 1) (seed :: acc)
 
+hashBits : List Bits64 -> Bits64 -> Bits64
+hashBits [] acc = acc
+hashBits (value :: rest) acc = hashBits rest (acc * 3 + value)
+
+runFused : Bits64 -> Bits64 -> Bits64 -> Bits64
+runFused count seed acc = hashBits (buildBits count seed []) acc
+
 -- Exercise polymorphic list consumers on a node built by a monomorphic
 -- producer. The input comes from argv so elaboration cannot fold the value.
 main : IO ()
@@ -46,4 +53,6 @@ main = do
       printLn mixed
       printLn $ buildBits (cast value + 1) 18446744073709551615 shared
       printLn shared
+      printLn $ runFused (cast value + 2) 18446744073709551615 7
+      printLn $ runFused 0 18446744073709551615 7
     _ => pure ()
