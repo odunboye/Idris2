@@ -42,11 +42,11 @@ static void check_mixed_cycle(void) {
   }
   assert(idris2_isAcyclicValue(payload));
 
-  Value_IORef *back = IDRIS2_NEW_VALUE(Value_IORef);
-  back->header.tag = IOREF_TAG;
-  atomic_init(&back->v, NULL);
+  Value *back = idris2_Data_IORef_prim__newIORef(
+      NULL, idris2_newReference(payload), NULL);
+  assert(!idris2_isAcyclicValue(back));
 
-  Value *chain = (Value *)back;
+  Value *chain = back;
   for (int i = 0; i < depth; ++i) {
     Value_Constructor *link = idris2_newConstructor(1, 0);
     link->args[0] = chain;
@@ -60,8 +60,16 @@ static void check_mixed_cycle(void) {
   root->args[1] = idris2_newReference(payload);
   idris2_sealConstructor(root);
   assert(!idris2_isAcyclicValue((Value *)root));
-  atomic_store_explicit(&back->v, idris2_newReference((Value *)root),
-                        memory_order_relaxed);
+  /* The cell initially points at the certified list. Rewire it through
+   * the runtime API after sealing the enclosing constructors. */
+  assert(atomic_load_explicit(&payload->header.refCounter, memory_order_relaxed) == 3);
+  idris2_Data_IORef_prim__writeIORef(
+      NULL, back, idris2_newReference((Value *)root), NULL);
+  Value *stored = idris2_Data_IORef_prim__readIORef(NULL, back, NULL);
+  assert(stored == (Value *)root);
+  idris2_removeReference(stored);
+  assert(idris2_isAcyclicValue(payload));
+  assert(atomic_load_explicit(&payload->header.refCounter, memory_order_relaxed) == 2);
 
   /* Trial deletion must restore both the live cycle and its shared branch. */
   idris2_removeReference(idris2_newReference((Value *)root));
