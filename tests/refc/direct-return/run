@@ -1,0 +1,7 @@
+. ../../testutils.sh
+set -e
+
+idris2_no_clean --cg refc -o direct_return Main.idr
+grep -q '= Main_box(' build/exec/direct_return.c
+grep -q '= idris2_trampoline(Main_forwardBox(' build/exec/direct_return.c
+$VALGRIND ./build/exec/direct_return sample

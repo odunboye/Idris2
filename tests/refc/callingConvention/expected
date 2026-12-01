@@ -147,7 +147,7 @@ Value *Main_main
     Value *closure_44 = (Value *)idris2_mkClosure((Value *(*)())Main_main_11, 1, 0);
                                                              // Main:15:21--15:22
     Value * var_6 = closure_44;                              // Prelude.Types:605:11--605:20
-    Value * var_2 = idris2_trampoline(csegen_44());          // Prelude.Types:1126:1--1143:48
+    Value * var_2 = csegen_44();                             // Prelude.Types:1126:1--1143:48
     Value * var_3 = idris2_getPredefinedInteger(1);          // Prelude.Types:1126:1--1143:48
     Value * var_4 = idris2_getPredefinedInteger(5);          // Prelude.Types:1126:1--1143:48
     Value * var_7 = idris2_trampoline(Prelude_Types_rangeFromTo_Range__dollara(var_2, var_3, var_4));
@@ -186,7 +186,7 @@ Value *Main_main_11
 )
 {
     idris2_safepoint_poll();
-    Value * var_1 = idris2_trampoline(csegen_44());          // Prelude.Types:1126:1--1143:48
+    Value * var_1 = csegen_44();                             // Prelude.Types:1126:1--1143:48
     Value * var_2 = idris2_getPredefinedInteger(1);          // Prelude.Types:1126:1--1143:48
     Value *closure_49 = (Value *)idris2_mkClosure((Value *(*)())Prelude_Types_rangeFromTo_Range__dollara, 3, 3);
                                                              // Prelude.Types:1126:1--1143:48

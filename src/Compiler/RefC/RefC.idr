@@ -242,6 +242,7 @@ record Env where
   nilLocals : SortedSet AVar
   fusionProducers : SortedMap Name Bits64
   fusionConsumers : SortedMap Name FusionConsumer
+  directReturns : SortedMap Name Nat
 
 -- Each ANF let binder has a distinct local number within a function.
 -- Save its continuation's free variables while walking bottom-up, so
@@ -806,8 +807,9 @@ mutual
                     case (if isNothing lazy then borrowedFoldCall env n args else Nothing) of
                         Just call => pure call
                         Nothing => do
-                            let args' = avarsToC env args
-                            pure "idris2_trampoline(\{cName n}(\{concat $ intersperse ", " args'}))"
+                            let call = "\{cName n}(\{showSep ", " (avarsToC env args)})"
+                            pure $ if isNothing lazy && lookup n env.directReturns == Just nargs
+                                      then call else "idris2_trampoline(\{call})"
 
     boxedConstructor : {auto a : Ref ArgCounter Nat}
                     -> {auto oft : Ref OutfileText Output}
@@ -2090,6 +2092,21 @@ scalarFunctionPlans comparisons defs = discover (length defs) empty empty where
                     (foldl (\m, (n, ty, arity, _, _) => insert n (ty, arity) m) workers fresh)
                     (foldl (\m, (n, ty, _, ct, plan) => insert n (ty, ct, plan) m) plans fresh)
 
+-- Only classify results whose outer representation is known. An arbitrary
+-- local may hold a suspended closure, even after evaluating its binding.
+returnsValueDirectly : ANF -> Bool
+returnsValueDirectly (ALet _ _ _ body) = returnsValueDirectly body
+returnsValueDirectly (AConCase _ _ alts def) =
+    all (\(MkAConAlt _ _ _ _ body) => returnsValueDirectly body) alts &&
+    all returnsValueDirectly def
+returnsValueDirectly (AConstCase _ _ alts def) =
+    all (\(MkAConstAlt _ body) => returnsValueDirectly body) alts &&
+    all returnsValueDirectly def
+returnsValueDirectly (ACon _ _ _ _ _) = True
+returnsValueDirectly (APrimVal _ _) = True
+returnsValueDirectly (AErased _) = True
+returnsValueDirectly _ = False
+
 createCFunctions : {auto c : Ref Ctxt Defs}
                 -> {auto a : Ref ArgCounter Nat}
                 -> {auto _ : Ref ConstDef (SortedMap Constant ConstDef)}
@@ -2105,10 +2122,11 @@ createCFunctions : {auto c : Ref Ctxt Defs}
                 -> SortedMap Name (PrimType, String)
                 -> SortedMap Name Bits64
                 -> SortedMap Name FusionConsumer
+                -> SortedMap Name Nat
                 -> Name
                 -> ANFDef
                 -> Core ()
-createCFunctions {internalWorker} scalarPlans comparisons producers consumers n (MkAFun args anf) = do
+createCFunctions {internalWorker} scalarPlans comparisons producers consumers directReturns n (MkAFun args anf) = do
     let nargs = length args
     fullName <- getFullName n
     let linkage = if internalWorker then "static " else ""
@@ -2238,7 +2256,7 @@ createCFunctions {internalWorker} scalarPlans comparisons producers consumers n 
               else []
         let inferred = filter (\i => scalarEvidence comparisons empty Bits64Type i anf) args
         let bits = fromList (map ALocal (matching ++ inferred))
-        _ <- newRef EnvTracker (MkEnv bodyFreeVars empty letUses empty comparisons bits empty producers consumers)
+        _ <- newRef EnvTracker (MkEnv bodyFreeVars empty letUses empty comparisons bits empty producers consumers directReturns)
         result <- cStatementsFromANF anf position
         case constructorTail of
             True => do
@@ -2255,17 +2273,17 @@ createCFunctions {internalWorker} scalarPlans comparisons producers consumers n 
         pure ()
 
 
-createCFunctions scalarPlans comparisons producers consumers n (MkACon Nothing _ _) = do
+createCFunctions scalarPlans comparisons producers consumers directReturns n (MkACon Nothing _ _) = do
   let n' = cName n
   update FunctionDefinitions $ \otherDefs => "char const idris2_constr_\{n'}[];" :: otherDefs
   emit EmptyFC "char const idris2_constr_\{n'}[] = \{cStringQuoted $ show n};"
   pure ()
 
-createCFunctions scalarPlans comparisons producers consumers n (MkACon tag arity nt) = do
+createCFunctions scalarPlans comparisons producers consumers directReturns n (MkACon tag arity nt) = do
   emit EmptyFC $ ( "// \{show n} Constructor tag " ++ show tag ++ " arity " ++ show arity) -- Nothing to compile here
 
 
-createCFunctions scalarPlans comparisons producers consumers n (MkAForeign ccs fargs ret) = do
+createCFunctions scalarPlans comparisons producers consumers directReturns n (MkAForeign ccs fargs ret) = do
   -- Collect CFStruct types for struct descriptor codegen (always).
   let allStructs = foldl (\m, ft => mergeWith const m (collectCFStructs ft))
                          empty (ret :: fargs)
@@ -2392,7 +2410,7 @@ createCFunctions scalarPlans comparisons producers consumers n (MkAForeign ccs f
        in Just (var, args, result, hw)
     callbackArg _ = Nothing
 
-createCFunctions scalarPlans comparisons producers consumers n (MkAError exp) = throw $ InternalError "[refc] Error with expression: \{show exp}"
+createCFunctions scalarPlans comparisons producers consumers directReturns n (MkAError exp) = throw $ InternalError "[refc] Error with expression: \{show exp}"
 -- not really total but this way this internal error does not contaminate everything else
 
 
@@ -2626,9 +2644,15 @@ generateCSourceFile originalDefs outn =
                  Just (n, (head' args == Just list, acc, head, plan.emitTo . Just))
              _ => Nothing) scalarDefs
      let scalarPlans = scalarFunctionPlans comparisons scalarDefs
-     traverse_ (uncurry $ createCFunctions {additionalFFILangs} scalarPlans comparisons producers consumers) defs
+     let directReturns = fromList $ mapMaybe (\(n, d) => case d of
+             MkAFun args body =>
+                 if returnsValueDirectly body || isJust (lookup n scalarPlans) ||
+                    isJust (lookup n consumers)
+                    then Just (n, length args) else Nothing
+             _ => Nothing) scalarDefs
+     traverse_ (uncurry $ createCFunctions {additionalFFILangs} scalarPlans comparisons producers consumers directReturns) defs
      traverse_ (uncurry $ createCFunctions {additionalFFILangs, internalWorker = True}
-                 scalarPlans comparisons producers consumers) workers
+                 scalarPlans comparisons producers consumers directReturns) workers
      emitCallbackCode
      -- Wave 7, Item 5: warn when CFFun callbacks were collected but libffi is
      -- absent.  The generated idris2_make_cb_* stubs compile cleanly but call

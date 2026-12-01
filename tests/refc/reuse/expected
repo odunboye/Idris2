@@ -89,7 +89,7 @@ Value *Main_insert
             int64_t tmp_44 = idris2_extractInt(var_19);
             if (tmp_44 == UINT8_C(1)) {
                 idris2_removeReference(var_19);
-                Value * var_17 = idris2_trampoline(Main_insert(var_0, var_1, var_5));
+                Value * var_17 = Main_insert(var_0, var_1, var_5);
                                                              // Main:8:42--8:46
                  // constructor Main.Node                    // Main:8:42--8:46
                 if (! constructor_41) {                      // Main:8:42--8:46
@@ -103,7 +103,7 @@ Value *Main_insert
                 tmp_43 = (Value*)constructor_41;
             } else if (tmp_44 == UINT8_C(0)) {
                 idris2_removeReference(var_19);
-                Value * var_18 = idris2_trampoline(Main_insert(var_0, var_1, var_7));
+                Value * var_18 = Main_insert(var_0, var_1, var_7);
                                                              // Main:9:42--9:46
                  // constructor Main.Node                    // Main:9:42--9:46
                 if (! constructor_41) {                      // Main:9:42--9:46
