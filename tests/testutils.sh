@@ -22,8 +22,19 @@ TIMEOUT=
 idris2_no_clean() {
     if [ -z "$TIMEOUT" ]; then
         $idris2 --no-banner --console-width 0 --no-color "$@"
-    else
+    elif command -v timeout >/dev/null 2>&1; then
         timeout "$TIMEOUT" "$idris2" --no-banner --console-width 0 --no-color "$@"
+    else
+        python3 -c '
+import subprocess
+import sys
+
+try:
+    result = subprocess.run(sys.argv[2:], timeout=float(sys.argv[1]))
+except subprocess.TimeoutExpired:
+    sys.exit(124)
+sys.exit(result.returncode)
+' "$TIMEOUT" "$idris2" --no-banner --console-width 0 --no-color "$@"
     fi
 }
 

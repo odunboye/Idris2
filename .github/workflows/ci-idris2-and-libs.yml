@@ -180,12 +180,10 @@ jobs:
       - name: Checkout
         uses: actions/checkout@v7
       - name: Install build dependencies
+        env:
+          HOMEBREW_NO_AUTO_UPDATE: '1'
         run: |
-          brew update
-          brew install --overwrite python@3.12
-          brew install node
-          brew install chezscheme
-          brew install coreutils
+          brew install chezscheme gmp
           echo "$HOME/.idris2/bin" >> "$GITHUB_PATH"
       - name: Make bootstrap folder readonly
         run: chmod -R a-w bootstrap
@@ -347,12 +345,13 @@ jobs:
           name: macos-installed-bootstrapped-idris2-chez
           path: ~/.idris2/
       - name: Install build dependencies
+        env:
+          HOMEBREW_NO_AUTO_UPDATE: '1'
         run: |
-          brew update
-          brew install --overwrite python@3.12
-          brew install chezscheme
-          brew install node
-          brew install coreutils
+          # Python and Node.js are provided by the macOS runner image.
+          python3 --version
+          node --version
+          brew install chezscheme gmp
           echo "$HOME/.idris2/bin" >> "$GITHUB_PATH"
           chmod +x "$HOME/.idris2/bin/idris2" "$HOME/.idris2/bin/idris2_app/"*
       - name: Build self-hosted
