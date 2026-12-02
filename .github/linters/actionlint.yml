@@ -1,0 +1,5 @@
+---
+# Super-Linter v4 bundles actionlint 1.6.22, which predates this hosted label.
+self-hosted-runner:
+  labels:
+    - macos-15-intel
