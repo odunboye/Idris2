@@ -21,6 +21,13 @@ Value *clockTimeThread(void) { return (Value *)idris2_mkBits64(0); }
 Value *clockTimeMonotonic(void) { return clockTimeUtc(); }
 
 Value *clockTimeUtc(void) {
+#ifdef TIME_UTC
+  struct timespec now;
+  if (timespec_get(&now, TIME_UTC) == TIME_UTC) {
+    return (Value *)idris2_mkBits64((uint64_t)now.tv_sec * NSEC_PER_SEC +
+                                   (uint64_t)now.tv_nsec);
+  }
+#endif
   return (Value *)idris2_mkBits64((uint64_t)time(NULL) * NSEC_PER_SEC);
 }
 

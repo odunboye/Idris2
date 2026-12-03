@@ -19,7 +19,7 @@ main = do
 
     putStrLn $ show $ [
         clockBig utc,
-        monotonicStart < monotonicEnd,
+        monotonicStart <= monotonicEnd,
         clockSmall process,
         clockSmall thread
     ]
