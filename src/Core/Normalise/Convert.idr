@@ -57,6 +57,13 @@ isProofIrrelevantTyCon defs nm
              | _ => pure False
          isProofIrrelevantCon defs con
 
+data RewriteBudget : Type where
+
+record ConversionState where
+  constructor MkConversionState
+  names : Ref QVar Int
+  rewriteBudget : Ref RewriteBudget Nat
+
 public export
 interface Convert tm where
   convert : {auto c : Ref Ctxt Defs} ->
@@ -134,12 +141,12 @@ tryUpdate ms (TTickApp fc fn a) = pure $ TTickApp fc !(tryUpdate ms fn) !(tryUpd
 mutual
   allConvNF : {auto c : Ref Ctxt Defs} ->
               {vars : _} ->
-              Ref QVar Int -> Bool -> Defs -> Env Term vars ->
+              ConversionState -> Bool -> Defs -> Env Term vars ->
               List (NF vars) -> List (NF vars) -> Core Bool
   allConvNF q i defs env [] [] = pure True
   allConvNF q i defs env (x :: xs) (y :: ys)
       = do ok <- allConvNF q i defs env xs ys
-           if ok then convGen q i defs env x y
+           if ok then convNF q i defs env x y
                  else pure False
   allConvNF q i defs env _ _ = pure False
 
@@ -175,7 +182,7 @@ mutual
 
   allConv : {auto c : Ref Ctxt Defs} ->
             {vars : _} ->
-            Ref QVar Int -> Bool -> Defs -> Env Term vars ->
+            ConversionState -> Bool -> Defs -> Env Term vars ->
             List (Closure vars) -> List (Closure vars) -> Core Bool
   allConv q i defs env xs ys
       = do xsnf <- traverse (evalClosure defs) xs
@@ -188,15 +195,15 @@ mutual
   -- have to match in the call
   getMatchingVarAlt : {auto c : Ref Ctxt Defs} ->
                       {args, args' : _} ->
-                      Defs ->
+                      ConversionState -> Defs ->
                       List (Var args, Var args') ->
                       CaseAlt args -> CaseAlt args' ->
                       Core (Maybe (List (Var args, Var args')))
-  getMatchingVarAlt defs ms (ConCase n tag cargs t) (ConCase n' tag' cargs' t')
+  getMatchingVarAlt q defs ms (ConCase n tag cargs t) (ConCase n' tag' cargs' t')
       = if n == n'
            then do let Just ms' = extend cargs cargs' ms
                         | Nothing => pure Nothing
-                   Just ms <- getMatchingVars defs ms' t t'
+                   Just ms <- getMatchingVars q defs ms' t t'
                         | Nothing => pure Nothing
                    -- drop the prefix from cargs/cargs' since they won't
                    -- be in the caller
@@ -222,48 +229,49 @@ mutual
               Maybe (Var args, Var args')
       dropP cs cs' (x, y) = pure (!(strengthenNs cs x), !(strengthenNs cs' y))
 
-  getMatchingVarAlt defs ms (ConstCase c t) (ConstCase c' t')
+  getMatchingVarAlt q defs ms (ConstCase c t) (ConstCase c' t')
       = if c == c'
-           then getMatchingVars defs ms t t'
+           then getMatchingVars q defs ms t t'
            else pure Nothing
-  getMatchingVarAlt defs ms (DefaultCase t) (DefaultCase t')
-      = getMatchingVars defs ms t t'
-  getMatchingVarAlt defs _ _ _ = pure Nothing
+  getMatchingVarAlt q defs ms (DefaultCase t) (DefaultCase t')
+      = getMatchingVars q defs ms t t'
+  getMatchingVarAlt _ _ _ _ _ = pure Nothing
 
   getMatchingVarAlts : {auto c : Ref Ctxt Defs} ->
                        {args, args' : _} ->
-                       Defs ->
+                       ConversionState -> Defs ->
                        List (Var args, Var args') ->
                        List (CaseAlt args) -> List (CaseAlt args') ->
                        Core (Maybe (List (Var args, Var args')))
-  getMatchingVarAlts defs ms [] [] = pure (Just ms)
-  getMatchingVarAlts defs ms (a :: as) (a' :: as')
-      = do Just ms <- getMatchingVarAlt defs ms a a'
+  getMatchingVarAlts q defs ms [] [] = pure (Just ms)
+  getMatchingVarAlts q defs ms (a :: as) (a' :: as')
+      = do Just ms <- getMatchingVarAlt q defs ms a a'
                 | Nothing => pure Nothing
-           getMatchingVarAlts defs ms as as'
-  getMatchingVarAlts defs _ _ _ = pure Nothing
+           getMatchingVarAlts q defs ms as as'
+  getMatchingVarAlts _ _ _ _ _ = pure Nothing
 
   getMatchingVars : {auto c : Ref Ctxt Defs} ->
                     {args, args' : _} ->
-                    Defs ->
+                    ConversionState -> Defs ->
                     List (Var args, Var args') ->
                     CaseTree args -> CaseTree args' ->
                     Core (Maybe (List (Var args, Var args')))
-  getMatchingVars defs ms (Case _ p _ alts) (Case _ p' _ alts')
-      = getMatchingVarAlts defs ((MkVar p, MkVar p') :: ms) alts alts'
-  getMatchingVars defs ms (STerm i tm) (STerm i' tm')
+  getMatchingVars q defs ms (Case _ p _ alts) (Case _ p' _ alts')
+      = getMatchingVarAlts q defs ((MkVar p, MkVar p') :: ms) alts alts'
+  getMatchingVars q defs ms (STerm i tm) (STerm i' tm')
       = do let Just tm'' = tryUpdate ms tm
                | Nothing => pure Nothing
-           if !(convert defs (mkEnv (getLoc tm) args') tm'' tm')
+           let env = mkEnv (getLoc tm) args'
+           if !(convNF q False defs env !(nf defs env tm'') !(nf defs env tm'))
               then pure (Just ms)
               else pure Nothing
-  getMatchingVars defs ms (Unmatched _) (Unmatched _) = pure (Just ms)
-  getMatchingVars defs ms Impossible Impossible = pure (Just ms)
-  getMatchingVars _ _ _ _ = pure Nothing
+  getMatchingVars q defs ms (Unmatched _) (Unmatched _) = pure (Just ms)
+  getMatchingVars q defs ms Impossible Impossible = pure (Just ms)
+  getMatchingVars _ _ _ _ _ = pure Nothing
 
   chkSameDefs : {auto c : Ref Ctxt Defs} ->
                 {vars : _} ->
-                Ref QVar Int -> Bool -> Defs -> Env Term vars ->
+                ConversionState -> Bool -> Defs -> Env Term vars ->
                 Name -> Name ->
                 List (Closure vars) -> List (Closure vars) -> Core Bool
   chkSameDefs q i defs env n n' nargs nargs'
@@ -275,7 +283,7 @@ mutual
           -- If the two case blocks match in structure, get which variables
           -- correspond. If corresponding variables convert, the two case
           -- blocks convert.
-          Just ms <- getMatchingVars defs [] ct ct'
+          Just ms <- getMatchingVars q defs [] ct ct'
                | Nothing => pure False
           convertMatches ms
      where
@@ -295,14 +303,14 @@ mutual
                    | Nothing => pure False
                let Just varg' = getArgPos iy nargs'
                    | Nothing => pure False
-               pure $ !(convGen q i defs env varg varg') &&
+               pure $ !(convClosure q i defs env varg varg') &&
                       !(convertMatches vs)
 
   -- If two names are standing for case blocks, check the blocks originate
   -- from the same place, and have the same scrutinee
   chkConvCaseBlock : {auto c : Ref Ctxt Defs} ->
                      {vars : _} ->
-                     FC -> Ref QVar Int -> Bool -> Defs -> Env Term vars ->
+                     FC -> ConversionState -> Bool -> Defs -> Env Term vars ->
                      NHead vars -> List (Closure vars) ->
                      NHead vars -> List (Closure vars) -> Core Bool
   chkConvCaseBlock fc q i defs env (NRef _ n) nargs (NRef _ n') nargs'
@@ -334,7 +342,7 @@ mutual
                 | Nothing => pure False
            let Just sc' = getScrutinee scpos' nargs'
                 | Nothing => pure False
-           ignore $ convGen q i defs env sc sc'
+           ignore $ convClosure q i defs env sc sc'
            pure (location def == location def')
     where
       -- Need to find the position of the scrutinee to see if they are the
@@ -351,7 +359,7 @@ mutual
 
   chkConvHead : {auto c : Ref Ctxt Defs} ->
                 {vars : _} ->
-                Ref QVar Int -> Bool -> Defs -> Env Term vars ->
+                ConversionState -> Bool -> Defs -> Env Term vars ->
                 NHead vars -> NHead vars -> Core Bool
   chkConvHead q i defs env (NLocal _ idx _) (NLocal _ idx' _) = pure $ idx == idx'
   chkConvHead q i defs env (NRef _ n) (NRef _ n') = pure $ n == n'
@@ -363,23 +371,23 @@ mutual
 
   convPiInfo : {auto c : Ref Ctxt Defs} ->
                {vars : _} ->
-               Ref QVar Int -> Bool -> Defs -> Env Term vars ->
+               ConversionState -> Bool -> Defs -> Env Term vars ->
                PiInfo (Closure vars) -> PiInfo (Closure vars) -> Core Bool
   convPiInfo q i defs env Implicit Implicit = pure True
   convPiInfo q i defs env Explicit Explicit = pure True
   convPiInfo q i defs env AutoImplicit AutoImplicit = pure True
-  convPiInfo q i defs env (DefImplicit x) (DefImplicit y) = convGen q i defs env x y
+  convPiInfo q i defs env (DefImplicit x) (DefImplicit y) = convClosure q i defs env x y
   convPiInfo q i defs env Irrelevant Irrelevant = pure True
   convPiInfo q i defs env _ _ = pure False
 
   convBinders : {auto c : Ref Ctxt Defs} ->
                 {vars : _} ->
-                Ref QVar Int -> Bool -> Defs -> Env Term vars ->
+                ConversionState -> Bool -> Defs -> Env Term vars ->
                 Binder (Closure vars) -> Binder (Closure vars) -> Core Bool
   convBinders q i defs env bx by
     = if sameBinders bx by && multiplicity bx == multiplicity by
          then allM id [ convPiInfo q i defs env (piInfo bx) (piInfo by)
-                      , convGen q i defs env (binderType bx) (binderType by)]
+                      , convClosure q i defs env (binderType bx) (binderType by)]
          else pure False
     where
       sameBinders : Binder (Closure vars) -> Binder (Closure vars) -> Bool
@@ -404,7 +412,7 @@ mutual
   --   p : Point     ──   MkPoint p.x p.y  ≡  p
   -- without requiring the programmer to η-expand manually.
   tryRecordEta : {auto c : Ref Ctxt Defs} -> {vars : _} ->
-                 Ref QVar Int -> Bool -> Defs -> Env Term vars ->
+                 ConversionState -> Bool -> Defs -> Env Term vars ->
                  Name -> Int -> Nat -> List (FC, Closure vars) -> NF vars ->
                  Core Bool
   tryRecordEta q i defs env nm tag arity args neutral
@@ -452,176 +460,181 @@ mutual
                     | _ => pure False
            -- Compare each constructor argument against its projected form.
            argNFs <- traverse (evalClosureWithOpts fullDefs defaultOpts) (map snd args)
-           allM (\(argNF, etaNF) => convGen q i fullDefs env argNF etaNF)
+           allM (\(argNF, etaNF) => convNF q i fullDefs env argNF etaNF)
                 (zip argNFs (map fst etaNFsAndFound))
 
-  -- Apply %rewrite transforms when two NApp terms fail structural conversion.
-  -- Uses eqTerm to detect if anything changed, preventing infinite loops.
-  tryTransformNApp : {auto c : Ref Ctxt Defs} ->
-                     {vars : _} ->
-                     Ref QVar Int -> Bool -> Defs -> Env Term vars ->
-                     NF vars -> NF vars -> Core Bool
-  tryTransformNApp q i defs env x y
+  -- Both fallbacks share the allowance of the enclosing conversion.
+  retryRewrite : {auto c : Ref Ctxt Defs} ->
+                 {vars : _} ->
+                 ConversionState -> Bool -> Defs -> Env Term vars ->
+                 NF vars -> NF vars -> Core Bool
+  retryRewrite q i defs env x y
       = do empty <- clearDefs defs
            xtm <- quote empty env x
            ytm <- quote empty env y
-           xtm' <- applyTransforms env xtm
-           ytm' <- applyTransforms env ytm
-           let changed = not (eqTerm xtm xtm') || not (eqTerm ytm ytm')
-           if changed
-              then do fullDefs <- get Ctxt
-                      convGen q i fullDefs env
+           xtm' <- applyTransformsWith spend env xtm
+           ytm' <- applyTransformsWith spend env ytm
+           if eqTerm xtm xtm' && eqTerm ytm ytm'
+              then pure False
+              else do fullDefs <- get Ctxt
+                      convNF q i fullDefs env
                           !(nf fullDefs env xtm') !(nf fullDefs env ytm')
+    where
+      spend : FC -> Name -> Core ()
+      spend fc rule = case !(get RewriteBudget @{rewriteBudget q}) of
+        Z => do name <- toFullNames rule
+                throw (GenericMsg fc
+                  ("Definitional rewrite budget exhausted during type conversion at rule " ++ show name))
+        S remaining => put RewriteBudget remaining @{rewriteBudget q}
+
+  convClosure : {auto c : Ref Ctxt Defs} -> {vars : _} ->
+                ConversionState -> Bool -> Defs -> Env Term vars ->
+                Closure vars -> Closure vars -> Core Bool
+  convClosure q i defs env x y =
+    convNF q i defs env !(evalClosure defs x) !(evalClosure defs y)
+
+  convNF : {auto c : Ref Ctxt Defs} -> {vars : _} ->
+           ConversionState -> Bool -> Defs -> Env Term vars ->
+           NF vars -> NF vars -> Core Bool
+  -- η-equality for single-constructor record types.
+  -- Try these cases early so that `NDCon nm .. ≡ neutralOfSameType` works
+  -- before falling through to the structural NDCon check below.
+  convNF q i defs env (NDCon _ nm tag arity args) tmy@(NApp _ _ _)
+      = tryRecordEta q i defs env nm tag arity args tmy
+  convNF q i defs env tmx@(NApp _ _ _) (NDCon _ nm tag arity args)
+      = tryRecordEta q i defs env nm tag arity args tmx
+
+  convNF q i defs env (NBind fc x b sc) (NBind _ x' b' sc')
+      = do var <- genName "conv" @{names q}
+           let c = MkClosure defaultOpts LocalEnv.empty env (Ref fc Bound var)
+           bok <- convBinders q i defs env b b'
+           if bok
+              then do bsc <- sc defs c
+                      bsc' <- sc' defs c
+                      levelParam <- if x == x' then pure False
+                                      else levelTypeNF !(evalClosure defs (binderType b))
+                      if levelParam
+                         then do empty <- clearDefs defs
+                                 left <- quote empty env bsc
+                                 right <- quote empty env bsc'
+                                 let left = substUnivVarsInTerm (singleton x (UVar var)) left
+                                 let right = substUnivVarsInTerm (singleton x' (UVar var)) right
+                                 convNF q i defs env !(nf defs env left) !(nf defs env right)
+                         else convNF q i defs env bsc bsc'
               else pure False
+
+  convNF q i defs env tmx@(NBind fc x (Lam fc' c ix tx) scx) tmy
+      = do empty <- clearDefs defs
+           etay <- nf defs env
+                      (Bind fc x (Lam fc' c !(traverse (quote empty env) ix) !(quote empty env tx))
+                         (App fc (weaken !(quote empty env tmy))
+                              (Local fc Nothing _ First)))
+           convNF q i defs env tmx etay
+  convNF q i defs env tmx tmy@(NBind fc y (Lam fc' c iy ty) scy)
+      = do empty <- clearDefs defs
+           etax <- nf defs env
+                      (Bind fc y (Lam fc' c !(traverse (quote empty env) iy) !(quote empty env ty))
+                         (App fc (weaken !(quote empty env tmx))
+                              (Local fc Nothing _ First)))
+           convNF q i defs env etax tmy
+
+  convNF q inf defs env (NApp fc val args) (NApp _ val' args')
+      = if !(chkConvHead q inf defs env val val')
+           then do i <- getInfPos val
+                   allConv q inf defs env (drop i args1) (drop i args2)
+           else do blockConv <- chkConvCaseBlock fc q inf defs env val args1 val' args2
+                   if blockConv
+                      then pure True
+                      else do r <- retryRewrite q inf defs env
+                                      (NApp fc val args) (NApp fc val' args')
+                              if r then pure True
+                                   else do mty <- headTyConName val
+                                           case mty of
+                                             Just nm => isProofIrrelevantTyCon defs nm
+                                             Nothing => pure False
+      where
+        getInfPos : NHead vars -> Core NatSet
+        getInfPos (NRef _ n)
+            = if inf
+                 then do Just gdef <- lookupCtxtExact n (gamma defs)
+                              | _ => pure NatSet.empty
+                         pure (inferrable gdef)
+                 else pure NatSet.empty
+        getInfPos _ = pure NatSet.empty
+
+        -- Discard file context information irrelevant for conversion checking
+        args1 : List (Closure vars)
+        args1 = map snd args
+
+        args2 : List (Closure vars)
+        args2 = map snd args'
+
+        -- For a local-variable head, look up its type from the environment
+        -- and return the outermost type constructor name (if any).
+        -- This enables type-directed proof irrelevance: two neutral terms of
+        -- the same proof-irrelevant type are definitionally equal (Row 42).
+        headTyConName : NHead vars -> Core (Maybe Name)
+        headTyConName (NLocal _ _ p)
+            = do let ty = binderType (getBinder p env)
+                 tyNF <- nf defs env ty
+                 case tyNF of
+                   NTCon _ nm _ _ => pure (Just nm)
+                   _ => pure Nothing
+        headTyConName _ = pure Nothing
+
+  convNF q i defs env (NDCon _ nm tag _ args) (NDCon _ nm' tag' _ args')
+      = if tag == tag'
+           then if !(isProofIrrelevantCon defs nm)
+                   then pure True   -- Row 42: definitional proof irrelevance
+                   else allConv q i defs env (map snd args) (map snd args')
+           else pure False
+  convNF q i defs env (NTCon _ nm _ args) (NTCon _ nm' _ args')
+      = if nm == nm'
+           then allConv q i defs env (map snd args) (map snd args')
+           else pure False
+  convNF q i defs env (NAs _ _ _ tm) (NAs _ _ _ tm')
+      = convNF q i defs env tm tm'
+
+  convNF q i defs env (NDelayed _ r arg) (NDelayed _ r' arg')
+      = if compatible r r'
+           then convNF q i defs env arg arg'
+           else pure False
+  convNF q i defs env (NDelay _ r _ arg) (NDelay _ r' _ arg')
+      = if compatible r r'
+           then do -- if it's codata, don't reduce the argument or we might
+                   -- go for ever, if it's infinite
+                   adefs <- case r of
+                                 LLazy => pure defs
+                                 _ => clearDefs defs
+                   convClosure q i adefs env arg arg'
+           else pure False
+  convNF q i defs env (NForce _ r arg args) (NForce _ r' arg' args')
+      = if compatible r r'
+           then if !(convNF q i defs env arg arg')
+                   then allConv q i defs env (map snd args) (map snd args')
+                   else pure False
+           else pure False
+
+  convNF q i defs env (NPrimVal _ c) (NPrimVal _ c') = pure (c == c')
+  convNF q i defs env (NErased _ (Dotted t)) u = convNF q i defs env t u
+  convNF q i defs env t (NErased _ (Dotted u)) = convNF q i defs env t u
+  convNF q i defs env (NErased {}) _ = pure True
+  convNF q i defs env _ (NErased {}) = pure True
+  convNF q i defs env (NType _ ul) (NType _ ur)
+      = -- Conversion is definitional equality. Cumulativity is a
+        -- directed check between a term's type and its expected type.
+        let l = normaliseLevel ul
+            r = normaliseLevel ur in
+        -- Some callers compare declarations before their inferred
+        -- levels have been solved. Only reject known inequalities here.
+        pure (leqUnivLevel l r /= Just False && leqUnivLevel r l /= Just False)
+  convNF q i defs env x y = retryRewrite q i defs env x y
 
   export
   Convert NF where
-    -- η-equality for single-constructor record types.
-    -- Try these cases early so that `NDCon nm .. ≡ neutralOfSameType` works
-    -- before falling through to the structural NDCon check below.
-    convGen q i defs env (NDCon _ nm tag arity args) tmy@(NApp _ _ _)
-        = tryRecordEta q i defs env nm tag arity args tmy
-    convGen q i defs env tmx@(NApp _ _ _) (NDCon _ nm tag arity args)
-        = tryRecordEta q i defs env nm tag arity args tmx
-
-    convGen q i defs env (NBind fc x b sc) (NBind _ x' b' sc')
-        = do var <- genName "conv"
-             let c = MkClosure defaultOpts LocalEnv.empty env (Ref fc Bound var)
-             bok <- convBinders q i defs env b b'
-             if bok
-                then do bsc <- sc defs c
-                        bsc' <- sc' defs c
-                        levelParam <- if x == x' then pure False
-                                        else levelTypeNF !(evalClosure defs (binderType b))
-                        if levelParam
-                           then do empty <- clearDefs defs
-                                   left <- quote empty env bsc
-                                   right <- quote empty env bsc'
-                                   let left = substUnivVarsInTerm (singleton x (UVar var)) left
-                                   let right = substUnivVarsInTerm (singleton x' (UVar var)) right
-                                   convGen q i defs env !(nf defs env left) !(nf defs env right)
-                           else convGen q i defs env bsc bsc'
-                else pure False
-
-    convGen q i defs env tmx@(NBind fc x (Lam fc' c ix tx) scx) tmy
-        = do empty <- clearDefs defs
-             etay <- nf defs env
-                        (Bind fc x (Lam fc' c !(traverse (quote empty env) ix) !(quote empty env tx))
-                           (App fc (weaken !(quote empty env tmy))
-                                (Local fc Nothing _ First)))
-             convGen q i defs env tmx etay
-    convGen q i defs env tmx tmy@(NBind fc y (Lam fc' c iy ty) scy)
-        = do empty <- clearDefs defs
-             etax <- nf defs env
-                        (Bind fc y (Lam fc' c !(traverse (quote empty env) iy) !(quote empty env ty))
-                           (App fc (weaken !(quote empty env tmx))
-                                (Local fc Nothing _ First)))
-             convGen q i defs env etax tmy
-
-    convGen q inf defs env (NApp fc val args) (NApp _ val' args')
-        = if !(chkConvHead q inf defs env val val')
-             then do i <- getInfPos val
-                     allConv q inf defs env (drop i args1) (drop i args2)
-             else do blockConv <- chkConvCaseBlock fc q inf defs env val args1 val' args2
-                     if blockConv
-                        then pure True
-                        else do r <- tryTransformNApp q inf defs env
-                                        (NApp fc val args) (NApp fc val' args')
-                                if r then pure True
-                                     else do mty <- headTyConName val
-                                             case mty of
-                                               Just nm => isProofIrrelevantTyCon defs nm
-                                               Nothing => pure False
-        where
-          getInfPos : NHead vars -> Core NatSet
-          getInfPos (NRef _ n)
-              = if inf
-                   then do Just gdef <- lookupCtxtExact n (gamma defs)
-                                | _ => pure NatSet.empty
-                           pure (inferrable gdef)
-                   else pure NatSet.empty
-          getInfPos _ = pure NatSet.empty
-
-          -- Discard file context information irrelevant for conversion checking
-          args1 : List (Closure vars)
-          args1 = map snd args
-
-          args2 : List (Closure vars)
-          args2 = map snd args'
-
-          -- For a local-variable head, look up its type from the environment
-          -- and return the outermost type constructor name (if any).
-          -- This enables type-directed proof irrelevance: two neutral terms of
-          -- the same proof-irrelevant type are definitionally equal (Row 42).
-          headTyConName : NHead vars -> Core (Maybe Name)
-          headTyConName (NLocal _ _ p)
-              = do let ty = binderType (getBinder p env)
-                   tyNF <- nf defs env ty
-                   case tyNF of
-                     NTCon _ nm _ _ => pure (Just nm)
-                     _ => pure Nothing
-          headTyConName _ = pure Nothing
-
-    convGen q i defs env (NDCon _ nm tag _ args) (NDCon _ nm' tag' _ args')
-        = if tag == tag'
-             then if !(isProofIrrelevantCon defs nm)
-                     then pure True   -- Row 42: definitional proof irrelevance
-                     else allConv q i defs env (map snd args) (map snd args')
-             else pure False
-    convGen q i defs env (NTCon _ nm _ args) (NTCon _ nm' _ args')
-        = if nm == nm'
-             then allConv q i defs env (map snd args) (map snd args')
-             else pure False
-    convGen q i defs env (NAs _ _ _ tm) (NAs _ _ _ tm')
-        = convGen q i defs env tm tm'
-
-    convGen q i defs env (NDelayed _ r arg) (NDelayed _ r' arg')
-        = if compatible r r'
-             then convGen q i defs env arg arg'
-             else pure False
-    convGen q i defs env (NDelay _ r _ arg) (NDelay _ r' _ arg')
-        = if compatible r r'
-             then do -- if it's codata, don't reduce the argument or we might
-                     -- go for ever, if it's infinite
-                     adefs <- case r of
-                                   LLazy => pure defs
-                                   _ => clearDefs defs
-                     convGen q i adefs env arg arg'
-             else pure False
-    convGen q i defs env (NForce _ r arg args) (NForce _ r' arg' args')
-        = if compatible r r'
-             then if !(convGen q i defs env arg arg')
-                     then allConv q i defs env (map snd args) (map snd args')
-                     else pure False
-             else pure False
-
-    convGen q i defs env (NPrimVal _ c) (NPrimVal _ c') = pure (c == c')
-    convGen q i defs env (NErased _ (Dotted t)) u = convGen q i defs env t u
-    convGen q i defs env t (NErased _ (Dotted u)) = convGen q i defs env t u
-    convGen q i defs env (NErased {}) _ = pure True
-    convGen q i defs env _ (NErased {}) = pure True
-    convGen q i defs env (NType _ ul) (NType _ ur)
-        = -- Conversion is definitional equality. Cumulativity is a
-          -- directed check between a term's type and its expected type.
-          let l = normaliseLevel ul
-              r = normaliseLevel ur in
-          -- Some callers compare declarations before their inferred
-          -- levels have been solved. Only reject known inequalities here.
-          pure (leqUnivLevel l r /= Just False && leqUnivLevel r l /= Just False)
-    -- Last resort: apply %rewrite transforms to both sides, re-normalise,
-    -- and retry. The eqTerm guard prevents looping when no transform fires.
     convGen q i defs env x y
-        = do empty <- clearDefs defs
-             xtm  <- quote empty env x
-             ytm  <- quote empty env y
-             xtm' <- applyTransforms env xtm
-             ytm' <- applyTransforms env ytm
-             let changed = not (eqTerm xtm xtm') || not (eqTerm ytm ytm')
-             if changed
-                then do fullDefs <- get Ctxt
-                        convGen q i fullDefs env
-                            !(nf fullDefs env xtm') !(nf fullDefs env ytm')
-                else pure False
+        = do budget <- newRef RewriteBudget 128
+             convNF (MkConversionState q budget) i defs env x y
 
   export
   Convert Term where

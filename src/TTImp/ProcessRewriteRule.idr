@@ -9,6 +9,7 @@ module TTImp.ProcessRewriteRule
 -- After processing, every occurrence of `lhs` (with xi as pattern
 -- variables) will be rewritten to `rhs` in the conversion fallback.
 
+import Core.Case.CaseTree
 import Core.Context
 import Core.Context.Log
 import Core.Core
@@ -17,7 +18,10 @@ import Core.Normalise.Eval
 import Core.Normalise.Quote
 import Core.Transform
 import Core.TT
+import Core.Termination
 import Core.Value
+
+import Libraries.Data.NameMap
 
 %default covering
 
@@ -49,6 +53,34 @@ extractEqSides defs env body
                         _ => pure Nothing
               _ => pure Nothing
 
+-- Totality can be computed while a referenced declaration or hole is
+-- unresolved. A rule must have evidence available when it enters conversion.
+proofIsDefined : {auto c : Ref Ctxt Defs} -> Defs -> Name -> Core Bool
+proofIsDefined defs name = check empty [name]
+  where
+    check : NameMap () -> List Name -> Core Bool
+    check seen [] = pure True
+    check seen (n :: rest) = do
+      resolved <- toResolvedNames n
+      case lookup resolved seen of
+        Just () => check seen rest
+        Nothing => do
+          Just def <- lookupCtxtExact resolved (gamma defs)
+            | Nothing => pure False
+          let visited = insert resolved () seen
+          case definition def of
+            None => pure False
+            Hole {} => pure False
+            BySearch {} => pure False
+            Guess {} => pure False
+            ImpBind => pure False
+            Delayed => pure False
+            PMDef _ _ tree _ _ =>
+              check visited (keys (getMetas (type def)) ++
+                             keys (CaseTree.addRefs (Resolved (-1)) (CaseTree.getMetas tree) tree) ++
+                             rest)
+            _ => check visited rest
+
 ||| Register an equality lemma as a definitional rewrite rule.
 |||
 ||| Looks up `lemmaName` in the context, peels its Pi-telescope, extracts
@@ -65,7 +97,18 @@ processRewriteRule fc lemmaName
               [] => undefinedName fc lemmaName
               (_ :: _ :: _) => throw (AmbiguousName fc (map (\(n, _, _) => n) ns))
               [(fullName, _, gdef)] =>
-                do let (_ ** (env, body)) = peelPis [] (type gdef)
+                do let failure = throw (GenericMsg fc $
+                           "Definitional rewrite " ++ show fullName ++
+                           " requires a defined, total equality lemma")
+                   let PMDef {} = definition gdef
+                         | _ => failure
+                   True <- proofIsDefined defs fullName
+                     | False => failure
+                   IsTerminating <- checkTotal fc fullName
+                     | _ => failure
+                   IsCovering <- isCovering <$> getTotality fc fullName
+                     | _ => failure
+                   let (_ ** (env, body)) = peelPis [] (type gdef)
                    Just (lhsTm, rhsTm) <- extractEqSides defs env body
                        | Nothing => throw (GenericMsg fc $
                            "Type of " ++ show lemmaName ++

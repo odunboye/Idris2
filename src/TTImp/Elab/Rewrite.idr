@@ -132,13 +132,12 @@ replaceWithUnify : {vars : _} ->
                    (lhs : NF vars) -> (parg : Term vars) -> (tm : NF vars) ->
                    Core (Term vars)
 replaceWithUnify tmpi fc defs env lhs parg tm
-    = do -- Try to unify lhs with tm; if successful, substitute parg.
-         -- If unification throws (incompatible terms), fall through.
-         unified <- catch (map Just (unify inTerm fc env lhs tm))
-                           (const (pure Nothing))
-         case unified of
-           Just _ => pure parg
-           Nothing => repSub tm
+    = tryUnify
+        (do result <- unify inTerm fc env lhs tm
+            case (constraints result, addLazy result) of
+                 ([], NoLazy) => pure parg
+                 _ => throw (InternalError "Inconclusive rewrite match"))
+        (repSub tm)
   where
     repArg : Closure vars -> Core (Term vars)
     repArg cl = do tmnf <- evalClosure defs cl
@@ -204,12 +203,14 @@ buildHomoLemma loc env lemn sym allowUnify lhsNF ltyNF expnf exptm
            then if allowUnify
                   -- Fallback: try unification-based replace for goals that
                   -- contain unsolved regular metas (e.g. Vect (S ?k) a).
-                  then do rwexpU <- replaceWithUnify 0 loc defs env lhsNF
-                                        (Ref loc Bound parg) expnf
-                          noChangeU <- convert defs env rwexpU exptm
-                          if noChangeU
-                            then pure Nothing
-                            else buildFromRwexp loc env lemn sym lhsNF ltyNF parg rwexpU
+                  then handleUnify
+                         (do rwexpU <- replaceWithUnify 0 loc defs env lhsNF
+                                         (Ref loc Bound parg) expnf
+                             when !(convert !(get Ctxt) env rwexpU exptm) $
+                               throw (RewriteNoChange loc env exptm exptm)
+                             buildFromRwexp loc env lemn sym lhsNF ltyNF parg rwexpU)
+                         (\case RewriteNoChange {} => pure Nothing
+                                err => throw err)
                   else pure Nothing
            else buildFromRwexp loc env lemn sym lhsNF ltyNF parg rwexp
   where

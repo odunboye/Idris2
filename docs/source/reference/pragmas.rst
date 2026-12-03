@@ -381,6 +381,14 @@ Specify the `Equal` type and rewrite function used by rewrite statements.
 
    %rewrite Equal rewrite__impl
 
+In the quoted form, ``%rewrite "lemmaName"`` registers a lemma for use in
+definitional equality. Define the lemma before registering it. Its proof must
+be total and its result must be an equality whose left-hand side is a function
+application. The compiler reports an error if conversion exhausts its rewrite
+budget. Rebuild packages compiled with an older version to apply these checks
+to their rewrite rules.
+
+
 ``%pair``
 --------------------
 

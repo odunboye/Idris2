@@ -1,0 +1,80 @@
+. ../../../testutils.sh
+
+mkdir -p build/project/src
+cat > build/project/src/A.idr <<'IDRIS'
+module A
+
+value : Nat
+value = 1
+IDRIS
+
+write_package() {
+    cat > build/project/watch.ipkg <<PACKAGE
+package watch
+sourcedir = "src"
+modules = $1
+builddir = "$3"
+prebuild = "echo \$PPID>watcher.pid"
+postbuild = "echo $2>>builds"
+PACKAGE
+}
+
+wait_for_build() {
+    attempts=0
+    until [ "$(tr -d '\r' 2>/dev/null < build/project/builds | grep -cx "$1")" = "$2" ]; do
+        if [ "$attempts" -ge 15 ] || ! kill -0 "$watch_pid" 2>/dev/null; then
+            cat build/watch.log
+            return 1
+        fi
+        attempts=$((attempts + 1))
+        sleep 1
+    done
+}
+
+write_package A initial build
+"$idris2" --no-color --watch build/project/watch.ipkg > build/watch.log 2>&1 &
+watch_pid=$!
+cleanup() {
+    # The launcher can start the watcher as a separate process.
+    if [ -f build/project/watcher.pid ]; then
+        read -r worker < build/project/watcher.pid
+        case "$worker" in
+            ''|*[!0-9]*) ;;
+            *) if [ "$worker" -gt 1 ] && [ "$worker" != "$watch_pid" ]; then
+                   kill "$worker" 2>/dev/null
+               fi ;;
+        esac
+    fi
+    kill "$watch_pid" 2>/dev/null
+    wait "$watch_pid" 2>/dev/null
+}
+trap cleanup EXIT
+wait_for_build initial 1 || exit 1
+echo "Built nested package"
+
+write_package "A, B" refreshed artifacts
+# Let the watcher see the manifest while the new module is still missing.
+sleep 2
+cat > build/project/src/B.idr <<'IDRIS'
+module B
+
+value : Nat
+value = 2
+IDRIS
+
+wait_for_build refreshed 1 || exit 1
+if ! find build/project/artifacts -name B.ttc | grep -q .; then
+    cat build/watch.log
+    exit 1
+fi
+echo "Rebuilt with the new module"
+
+cat > build/project/src/B.idr <<'IDRIS'
+module B
+
+value : Nat
+value = 3
+IDRIS
+
+wait_for_build refreshed 2 || exit 1
+echo "Detected edits to the new module"

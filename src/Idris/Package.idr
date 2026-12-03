@@ -947,67 +947,68 @@ localPackageFile Nothing
          [] => throw $ UserError "No .ipkg file supplied and none could be found in the working directory."
          _ => throw $ UserError "No .ipkg file supplied and the working directory contains more than one."
 
--- Returns 0 if the file cannot be opened.
-getModTimeSec : String -> Core Integer
-getModTimeSec fname
+getModTime : String -> Core (Maybe Timestamp)
+getModTime fname
   = do Right f <- coreLift $ openFile fname Read
-         | Left _ => pure 0
-       Right t <- coreLift $ fileTime f
-         | Left _ => do coreLift $ closeFile f
-                        pure 0
+         | Left _ => pure Nothing
+       time <- coreLift $ fileTime f
        coreLift $ closeFile f
-       pure (cast t.mtime.sec)
+       case time of
+         Left _ => pure Nothing
+         Right t => pure (Just t.mtime)
 
--- Collect modification timestamps for a list of files.
-getStamps : List String -> Core (List (String, Integer))
-getStamps files = traverse (\f => do t <- getModTimeSec f; pure (f, t)) files
+getStamps : List String -> Core (List (String, Maybe Timestamp))
+getStamps files = traverse (\f => do t <- getModTime f; pure (f, t)) files
 
--- One rebuild pass: run build in a fresh context and display errors or success.
+readBuildPackage : {auto c : Ref Ctxt Defs} ->
+                   {auto s : Ref Syn SyntaxInfo} ->
+                   {auto o : Ref ROpts REPLOpts} ->
+                   String -> Core PkgDesc
+readBuildPackage filename
+    = do pkg <- parsePkgFile True filename
+         whenJust (builddir pkg) setBuildDir
+         whenJust (datadir pkg) addDataDir
+         setOutputDir (outputdir pkg)
+         pure pkg
+
 rebuildOnce : {auto c : Ref Ctxt Defs} ->
               {auto s : Ref Syn SyntaxInfo} ->
               {auto o : Ref ROpts REPLOpts} ->
-              PkgDesc -> List CLOpt -> Core ()
-rebuildOnce pkg opts
-    = catch (withCtxt . withSyn . withROpts $
-        do post <- newRef PostS defaultPost
-           coreLift $ putStrLn "\nRebuilding \{pkg.name}..."
-           errs <- build pkg opts
-           case errs of
-             [] => coreLift $ putStrLn "Build succeeded."
-             _  => traverse_ (\e => do doc <- display e
-                                       msg <- render doc
-                                       coreLift $ putStrLn msg) errs)
-      (\err => do doc <- display err
-                  msg <- render doc
-                  coreLift $ putStrLn msg)
+              String -> List CLOpt -> Core (Either String (List (String, Maybe Timestamp)))
+rebuildOnce ipkgFile opts = withCtxt . withSyn . withROpts $ do
+    manifest <- getModTime ipkgFile
+    Right pkg <- catch (Right <$> readBuildPackage ipkgFile)
+                        (\err => Left <$> render !(display err))
+      | Left msg => pure (Left msg)
+    let srcFiles = map snd (modules pkg) ++ maybe [] (\m => [snd m]) (mainmod pkg)
+    stamps <- getStamps srcFiles
+    post <- newRef PostS defaultPost
+    coreLift $ putStrLn "\nRebuilding \{pkg.name}..."
+    catch (do errs <- build pkg opts
+              when (null errs) $ coreLift $ putStrLn "Build succeeded.")
+          (\err => coreLift $ putStrLn !(render !(display err)))
+    pure (Right ((ipkgFile, manifest) :: stamps))
 
--- Poll loop: every second compare file stamps and trigger a rebuild if any changed.
 watchLoop : {auto c : Ref Ctxt Defs} ->
             {auto s : Ref Syn SyntaxInfo} ->
             {auto o : Ref ROpts REPLOpts} ->
-            PkgDesc -> List CLOpt -> List String ->
-            List (String, Integer) -> Core ()
-watchLoop pkg opts files stamps
-    = do coreLift $ sleep 1
-         newStamps <- getStamps files
-         if newStamps /= stamps
-           then do rebuildOnce pkg opts
-                   watchLoop pkg opts files newStamps
-           else watchLoop pkg opts files stamps
-
--- Watch a package: initial build then poll for changes forever.
-watchPkg : {auto c : Ref Ctxt Defs} ->
-           {auto s : Ref Syn SyntaxInfo} ->
-           {auto o : Ref ROpts REPLOpts} ->
-           PkgDesc -> List CLOpt -> String -> Core ()
-watchPkg pkg opts ipkgFile
-    = do coreLift $ putStrLn "Watching \{pkg.name} for changes (Ctrl-C to exit)..."
-         rebuildOnce pkg opts
-         let srcFiles = map snd (modules pkg)
-                     ++ maybe [] (\m => [snd m]) (mainmod pkg)
-                     ++ [ipkgFile]
-         stamps <- getStamps srcFiles
-         watchLoop pkg opts srcFiles stamps
+            String -> List CLOpt -> List (String, Maybe Timestamp) ->
+            Maybe String -> Core ()
+watchLoop ipkgFile opts stamps previousError
+    = do result <- rebuildOnce ipkgFile opts
+         case result of
+           Right refreshed => waitForChange refreshed Nothing
+           Left msg => do when (Just msg /= previousError) (coreLift $ putStrLn msg)
+                          waitForChange stamps (Just msg)
+  where
+    waitForChange : List (String, Maybe Timestamp) -> Maybe String -> Core ()
+    waitForChange currentStamps parseError = do
+      coreLift $ sleep 1
+      newStamps <- getStamps (map fst currentStamps)
+      -- A missing module can appear without changing the manifest again.
+      if isJust parseError || newStamps /= currentStamps
+         then watchLoop ipkgFile opts newStamps parseError
+         else waitForChange currentStamps parseError
 
 processPackage : {auto c : Ref Ctxt Defs} ->
                  {auto s : Ref Syn SyntaxInfo} ->
@@ -1035,40 +1036,43 @@ processPackage opts (cmd, mfile)
                  | _ => do coreLift $ putStrLn ("Packages must have an '.ipkg' extension: " ++ show file ++ ".")
                            coreLift (exitWith (ExitFailure 1))
              setWorkingDir dir
-             pkg <- parsePkgFile True filename
-             whenJust (builddir pkg) setBuildDir
-             whenJust (datadir pkg) addDataDir
-             setOutputDir (outputdir pkg)
+             let withPkg : (PkgDesc -> Core ()) -> Core ()
+                 withPkg action = readBuildPackage filename >>= action
              case cmd of
-                  Build => do [] <- build pkg opts
-                                 | errs => coreLift (exitWith (ExitFailure 1))
-                              pure ()
-                  MkDoc => do [] <- makeDoc pkg opts
-                                 | errs => coreLift (exitWith (ExitFailure 1))
-                              pure ()
-                  Install => do [] <- build pkg opts
-                                   | errs => coreLift (exitWith (ExitFailure 1))
-                                install pkg opts {installSrc = False}
-                  InstallWithSrc =>
-                             do [] <- build pkg opts
-                                   | errs => coreLift (exitWith (ExitFailure 1))
-                                install pkg opts {installSrc = True}
-                  Typecheck => do
+                  Build => withPkg $ \pkg => do
+                    [] <- build pkg opts
+                      | errs => coreLift (exitWith (ExitFailure 1))
+                    pure ()
+                  MkDoc => withPkg $ \pkg => do
+                    [] <- makeDoc pkg opts
+                      | errs => coreLift (exitWith (ExitFailure 1))
+                    pure ()
+                  Install => withPkg $ \pkg => do
+                    [] <- build pkg opts
+                      | errs => coreLift (exitWith (ExitFailure 1))
+                    install pkg opts {installSrc = False}
+                  InstallWithSrc => withPkg $ \pkg => do
+                    [] <- build pkg opts
+                      | errs => coreLift (exitWith (ExitFailure 1))
+                    install pkg opts {installSrc = True}
+                  Typecheck => withPkg $ \pkg => do
                     [] <- check pkg opts
                       | errs => coreLift (exitWith (ExitFailure 1))
                     pure ()
-                  Clean => clean pkg opts
-                  REPL => do
+                  Clean => withPkg $ \pkg => clean pkg opts
+                  REPL => withPkg $ \pkg => do
                     [] <- build pkg opts
                        | errs => coreLift (exitWith (ExitFailure 1))
                     runRepl (map snd $ mainmod pkg)
                   Init => pure () -- already handled earlier
-                  DumpJson => coreLift . putStrLn $ toJson pkg
-                  DumpInstallDir => do
-                    libInstallDir <- libInstallDirectory (installDir pkg)
-                    dir <- absoluteInstallDir libInstallDir
+                  DumpJson => withPkg $ \pkg => coreLift . putStrLn $ toJson pkg
+                  DumpInstallDir => withPkg $ \pkg => do
+                    libDir <- libInstallDirectory (installDir pkg)
+                    dir <- absoluteInstallDir libDir
                     coreLift (putStrLn dir)
-                  Watch => watchPkg pkg opts file
+                  Watch => do
+                    coreLift $ putStrLn "Watching \{filename} for changes (Ctrl-C to exit)..."
+                    watchLoop filename opts [] Nothing
 
 record PackageOpts where
   constructor MkPFR

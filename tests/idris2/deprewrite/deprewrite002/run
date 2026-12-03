@@ -1,0 +1,22 @@
+. ../../../testutils.sh
+TIMEOUT=15
+
+check_rejection() {
+    if idris2_no_clean --check "$1" > build/check.log 2>&1; then
+        cat build/check.log
+        return 1
+    fi
+    if grep -Fq "$2" build/check.log; then
+        echo "Rejected $1"
+        return 0
+    fi
+    cat build/check.log
+    return 1
+}
+
+mkdir -p build
+check_rejection Unproved.idr "requires a defined, total equality lemma" &&
+    check_rejection Incomplete.idr "requires a defined, total equality lemma" &&
+    check_rejection Partial.idr "requires a defined, total equality lemma" &&
+    check_rejection Cyclic.idr "Definitional rewrite budget exhausted during type conversion" &&
+    check Rollback.idr

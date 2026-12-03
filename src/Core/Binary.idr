@@ -26,7 +26,7 @@ import public Libraries.Utils.Binary
 ||| version number if you're changing the version more than once in the same day.
 export
 ttcVersion : Int
-ttcVersion = 2026_04_07_03  -- combined upstream and fork TTC formats
+ttcVersion = 2026_04_07_05  -- invalidate caches with unvalidated definitional rewrite proofs
 
 export
 checkTTCVersion : String -> Int -> Int -> Core ()

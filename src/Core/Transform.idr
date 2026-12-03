@@ -101,67 +101,78 @@ tryApply trans@(MkTransform {vars} n _ lhs rhs) tm
                  _ => Nothing
 
 covering
-apply : List Transform -> Term vars -> (Bool, Term vars)
-apply [] tm = (False, tm)
-apply (t :: ts) tm
-    = case tryApply t tm of
-           Nothing => apply ts tm
-           Just res => (True, res)
+apply : List Transform -> Term vars -> Maybe (Name, Term vars)
+apply [] tm = Nothing
+apply (t@(MkTransform name _ _ _) :: ts) tm =
+  case tryApply t tm of
+    Nothing => apply ts tm
+    Just result => Just (name, result)
 
 data Upd : Type where
 
 covering
 trans : {auto c : Ref Ctxt Defs} ->
         {auto u : Ref Upd Bool} ->
-        Env Term vars -> List (FC, Term vars) -> Term vars ->
+        (FC -> Name -> Core ()) -> Env Term vars -> List (FC, Term vars) -> Term vars ->
         Core (Term vars)
-trans env stk (Ref fc Func fn)
+trans note env stk (Ref fc Func fn)
     = do defs <- get Ctxt
          case lookup fn (transforms defs) of
               Nothing => pure (unload stk (Ref fc Func fn))
-              Just ts => do let fullapp = unload stk (Ref fc Func fn)
-                            let (u, tm') = apply ts fullapp
-                            update Upd (|| u)
-                            pure tm'
-trans env stk (Meta fc n i args)
-    = do args' <- traverse (trans env []) args
+              Just ts =>
+                let fullapp = unload stk (Ref fc Func fn) in
+                case apply ts fullapp of
+                  Nothing => pure fullapp
+                  Just (name, rewritten) => do
+                    note fc name
+                    put Upd True
+                    pure rewritten
+trans note env stk (Meta fc n i args)
+    = do args' <- traverse (trans note env []) args
          pure $ unload stk (Meta fc n i args')
-trans env stk (Bind fc x b sc)
-    = do b' <- traverse (trans env []) b
-         sc' <- trans (b' :: env) [] sc
+trans note env stk (Bind fc x b sc)
+    = do b' <- traverse (trans note env []) b
+         sc' <- trans note (b' :: env) [] sc
          pure $ unload stk (Bind fc x b' sc')
-trans env stk (App fc fn arg)
-    = do arg' <- trans env [] arg
-         trans env ((fc, arg') :: stk) fn
-trans env stk (TDelayed fc r tm)
-    = do tm' <- trans env [] tm
+trans note env stk (App fc fn arg)
+    = do arg' <- trans note env [] arg
+         trans note env ((fc, arg') :: stk) fn
+trans note env stk (TDelayed fc r tm)
+    = do tm' <- trans note env [] tm
          pure $ unload stk (TDelayed fc r tm')
-trans env stk (TDelay fc r ty tm)
-    = do ty' <- trans env [] ty
-         tm' <- trans env [] tm
+trans note env stk (TDelay fc r ty tm)
+    = do ty' <- trans note env [] ty
+         tm' <- trans note env [] tm
          pure $ unload stk (TDelay fc r ty' tm')
-trans env stk (TForce fc r tm)
-    = do tm' <- trans env [] tm
+trans note env stk (TForce fc r tm)
+    = do tm' <- trans note env [] tm
          pure $ unload stk (TForce fc r tm')
-trans env stk tm = pure $ unload stk tm
+trans note env stk tm = pure $ unload stk tm
 
 covering
 transLoop : {auto c : Ref Ctxt Defs} ->
-            Nat -> Env Term vars -> Term vars -> Core (Term vars)
-transLoop Z env tm = pure tm
-transLoop (S k) env tm
+            (FC -> Name -> Core ()) -> Nat -> Env Term vars -> Term vars -> Core (Term vars)
+transLoop note Z env tm = pure tm
+transLoop note (S k) env tm
     = do u <- newRef Upd False
-         tm' <- trans env [] tm
+         tm' <- trans note env [] tm
          upd <- get Upd
          if upd -- If there was a transform applied, go around again until
                 -- we hit the threshold
-            then transLoop k env tm'
+            then transLoop note k env tm'
             else pure tm'
+
+export
+covering
+applyTransformsWith : {auto c : Ref Ctxt Defs} ->
+                      (FC -> Name -> Core ()) -> Env Term vars ->
+                      Term vars -> Core (Term vars)
+applyTransformsWith note env tm = do
+  resolveTransforms
+  transLoop note 5 env tm
 
 export
 covering
 applyTransforms : {auto c : Ref Ctxt Defs} ->
                   Env Term vars -> Term vars -> Core (Term vars)
-applyTransforms env tm
-    = do resolveTransforms
-         transLoop 5 env tm
+applyTransforms = applyTransformsWith (\_, _ => pure ())
