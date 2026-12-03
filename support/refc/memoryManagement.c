@@ -650,7 +650,8 @@ static void walkCycles(Value *root, CycleWalk phase, ValueList *pending,
 static void removeBufferedRootLocked(Value *v) {
   if (!CC_GET_BUFFERED(v))
     return;
-  for (size_t i = 0; i < cc_roots_len; i++) {
+  /* Recently buffered roots are commonly released first. */
+  for (size_t i = cc_roots_len; i-- > 0;) {
     if (cc_roots[i] == v) {
       cc_roots[i] = cc_roots[cc_roots_len - 1];
       cc_roots_len--;
