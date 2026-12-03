@@ -530,7 +530,9 @@ preOptions (IgnoreShadowingWarnings :: opts)
     = do updateSession ({ showShadowingWarning := False })
          preOptions opts
 preOptions (HashesInsteadOfModTime :: opts)
-    = do updateSession ({ checkHashesInsteadOfModTime := True })
+    = do hashFn <- defaultHashFn
+         update Ctxt { options->hashFn := hashFn }
+         updateSession ({ checkHashesInsteadOfModTime := True })
          preOptions opts
 preOptions (ModTimeInsteadOfHashes :: opts)
     = do updateSession ({ checkHashesInsteadOfModTime := False })

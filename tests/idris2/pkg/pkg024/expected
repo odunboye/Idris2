@@ -1,0 +1,3 @@
+An unchanged build reused both modules
+An implementation edit reused the importer
+An interface edit rechecked the importer

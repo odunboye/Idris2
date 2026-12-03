@@ -1,0 +1,65 @@
+. ../../../testutils.sh
+
+project=build/project
+src="$project/src \$literal"
+mkdir -p "$src"
+cat > "$project/project.ipkg" <<'IPKG'
+package project
+modules = A
+sourcedir = "src $literal"
+IPKG
+cat > "$src/A.idr" <<'IDRIS'
+module A
+import B
+
+answer : Nat
+answer = value
+IDRIS
+cat > "$src/B.idr" <<'IDRIS'
+module B
+
+helper : Nat
+helper = 1
+
+export
+value : Nat
+value = helper
+IDRIS
+
+build_project() {
+    (cd "$project" && idris2_no_clean -Xcheck-hashes --build project.ipkg)
+}
+
+build_project > build/first.log || { cat build/first.log; exit 1; }
+build_project > build/warm.log || { cat build/warm.log; exit 1; }
+if grep -q 'Building ' build/warm.log; then
+    cat build/warm.log
+    exit 1
+fi
+if command -v sha256sum >/dev/null 2>&1 && sha256sum --tag /dev/null >/dev/null 2>&1; then
+    sleep 1
+    touch "$src/B.idr"
+    build_project > build/touched.log || { cat build/touched.log; exit 1; }
+    if grep -q 'Building ' build/touched.log; then
+        cat build/touched.log
+        exit 1
+    fi
+fi
+echo "An unchanged build reused both modules"
+
+sed 's/helper = 1/helper = 2/' "$src/B.idr" > build/changed.idr
+mv build/changed.idr "$src/B.idr"
+build_project > build/private.log || { cat build/private.log; exit 1; }
+if ! grep -q 'Building B' build/private.log || grep -q 'Building A' build/private.log; then
+    cat build/private.log
+    exit 1
+fi
+echo "An implementation edit reused the importer"
+
+sed -e 's/value : Nat/value : String/' -e 's/value = helper/value = "changed"/' "$src/B.idr" > build/changed.idr
+mv build/changed.idr "$src/B.idr"
+if build_project > build/interface.log || ! grep -q 'Building A' build/interface.log; then
+    cat build/interface.log
+    exit 1
+fi
+echo "An interface edit rechecked the importer"

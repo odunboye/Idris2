@@ -15,7 +15,7 @@ import public Libraries.Utils.Binary
 import public Libraries.Utils.String
 import Libraries.Data.WithDefault
 
-import System.Info
+import System.Escape
 import System.File
 
 -- A label for binary states
@@ -475,24 +475,20 @@ export
 hashFileWith : Maybe String -> String -> Core (Maybe String)
 hashFileWith Nothing _ = pure Nothing
 hashFileWith (Just sha256sum) fileName
-  = do Right fileHandle <- coreLift $ popen
-            (sha256sum ++ " \"" ++ osEscape fileName ++ "\"") Read
-         | Left _ => err
-       Right hashLine <- coreLift $ fGetLine fileHandle
-         | Left _ =>
-           do ignore $ coreLift $ pclose fileHandle
-              err
-       ignore $ coreLift $ pclose fileHandle
-       let w@(_::_) = words hashLine
-         | Nil => err
-       pure $ Just $ last w
-  where
-    err : Core a
-    err = coreFail $ InternalError ("Can't get " ++ sha256sum ++ " of " ++ fileName)
-    osEscape : String -> String
-    osEscape = if isWindows
-      then id
-      else escapeStringUnix
+  = do let path = if "-" `isPrefixOf` fileName then "./" ++ fileName else fileName
+       Right fileHandle <- coreLift $ popen (sha256sum ++ " " ++ escapeArg path) Read
+         | Left _ => pure Nothing
+       line <- coreLift $ fGetLine fileHandle
+       status <- coreLift $ pclose fileHandle
+       pure $ case (status, line) of
+         (0, Right hashLine) => case words hashLine of
+           [] => Nothing
+           ws@(_ :: _) =>
+             let digest = last ws in
+             if length digest == 64 && all isHexDigit (unpack digest)
+                then Just digest
+                else Nothing
+         _ => Nothing
 
 export
 TTC a => TTC (SnocList a) where

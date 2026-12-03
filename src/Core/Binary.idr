@@ -277,17 +277,15 @@ getSaveDefs modns (n :: ns) acc defs
 -- Write out the things in the context which have been defined in the
 -- current source file
 export
-writeToTTC : (HasNames extra, TTC extra) =>
-             {auto c : Ref Ctxt Defs} ->
-             {auto u : Ref UST UState} ->
-             extra -> (sourceFileName : String) ->
-             (ttcFileName : String) -> Core ()
-writeToTTC extradata sourceFileName ttcFileName
+writeTTCWithSourceHash : (HasNames extra, TTC extra) =>
+                         {auto c : Ref Ctxt Defs} ->
+                         {auto u : Ref UST UState} ->
+                         extra -> Maybe String -> String -> Core ()
+writeTTCWithSourceHash extradata sourceHash ttcFileName
     = do bin <- initBinary
          defs <- get Ctxt
          ust <- get UST
          gdefs <- getSaveDefs (currentNS defs) (keys (toSave defs)) [] defs
-         sourceHash <- hashFileWith defs.options.hashFn sourceFileName
          totalReq <- getDefaultTotalityOption
          log "ttc.write" 5 $ unwords
            [ "Writing", ttcFileName
@@ -321,6 +319,16 @@ writeToTTC extradata sourceFileName ttcFileName
          Right ok <- coreLift $ writeToFile ttcFileName !(get Bin)
                | Left err => throw (InternalError (ttcFileName ++ ": " ++ show err))
          pure ()
+
+export
+writeToTTC : (HasNames extra, TTC extra) =>
+             {auto c : Ref Ctxt Defs} ->
+             {auto u : Ref UST UState} ->
+             extra -> String -> String -> Core ()
+writeToTTC extradata sourceFileName ttcFileName = do
+  defs <- get Ctxt
+  sourceHash <- hashFileWith defs.options.hashFn sourceFileName
+  writeTTCWithSourceHash extradata sourceHash ttcFileName
 
 addGlobalDef : {auto c : Ref Ctxt Defs} ->
                (modns : ModuleIdent) -> Namespace ->
@@ -526,6 +534,7 @@ export
 getHashes : String -> Ref Bin Binary -> Core (Maybe String, Int)
 getHashes file b
     = do ignore $ getTotalReq file b
+         ignore $ fromBuf {a = Bool} -- safeMode precedes the hashes in the TTC header
          sourceFileHash <- fromBuf
          interfaceHash <- fromBuf
          pure (sourceFileHash, interfaceHash)

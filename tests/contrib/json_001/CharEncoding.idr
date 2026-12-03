@@ -4,7 +4,14 @@ import Data.List
 import Data.String
 
 main : IO ()
-main = printLn $ filter (not . roundTrips) chars
+main = do
+  printLn $ filter (not . roundTrips) chars
+  case parse "\"\\ud83d\\ude00\\u006b\"" of
+    Just (JString text) => printLn (unpack text == [chr 128512, 'k'])
+    _ => printLn False
+  case parse "\"\\ud83d\"" of
+    Nothing => printLn True
+    _ => printLn False
   where chars : List Int
         chars = [0 .. 55295]
 

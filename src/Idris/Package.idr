@@ -974,20 +974,31 @@ readBuildPackage filename
 rebuildOnce : {auto c : Ref Ctxt Defs} ->
               {auto s : Ref Syn SyntaxInfo} ->
               {auto o : Ref ROpts REPLOpts} ->
-              String -> List CLOpt -> Core (Either String (List (String, Maybe Timestamp)))
-rebuildOnce ipkgFile opts = withCtxt . withSyn . withROpts $ do
+              String -> List CLOpt -> List String ->
+              Core (Either String (List (String, Maybe Timestamp)))
+rebuildOnce ipkgFile opts previousFiles = withCtxt . withSyn . withROpts $ do
     manifest <- getModTime ipkgFile
     Right pkg <- catch (Right <$> readBuildPackage ipkgFile)
                         (\err => Left <$> render !(display err))
       | Left msg => pure (Left msg)
     let srcFiles = map snd (modules pkg) ++ maybe [] (\m => [snd m]) (mainmod pkg)
-    stamps <- getStamps srcFiles
     post <- newRef PostS defaultPost
     coreLift $ putStrLn "\nRebuilding \{pkg.name}..."
-    catch (do errs <- build pkg opts
-              when (null errs) $ coreLift $ putStrLn "Build succeeded.")
-          (\err => coreLift $ putStrLn !(render !(display err)))
-    pure (Right ((ipkgFile, manifest) :: stamps))
+    -- Capture dependencies before building so edits during a build are
+    -- observable on the next poll. An invalid source still leaves a watch
+    -- on the manifest and its listed modules.
+    tracked <- catch (map buildFile <$> packageBuildGraph srcFiles)
+                     (\_ => pure srcFiles)
+    let currentFiles = nub (srcFiles ++ tracked)
+    stamps <- getStamps (nub (currentFiles ++ filter (/= ipkgFile) previousFiles))
+    succeeded <- catch
+      (do errs <- build pkg opts
+          when (null errs) $ coreLift $ putStrLn "Build succeeded."
+          pure (null errs))
+      (\err => do coreLift $ putStrLn !(render !(display err))
+                  pure False)
+    let watched = if succeeded then filter (\stamp => fst stamp `elem` currentFiles) stamps else stamps
+    pure (Right ((ipkgFile, manifest) :: watched))
 
 watchLoop : {auto c : Ref Ctxt Defs} ->
             {auto s : Ref Syn SyntaxInfo} ->
@@ -995,7 +1006,7 @@ watchLoop : {auto c : Ref Ctxt Defs} ->
             String -> List CLOpt -> List (String, Maybe Timestamp) ->
             Maybe String -> Core ()
 watchLoop ipkgFile opts stamps previousError
-    = do result <- rebuildOnce ipkgFile opts
+    = do result <- rebuildOnce ipkgFile opts (map fst stamps)
          case result of
            Right refreshed => waitForChange refreshed Nothing
            Left msg => do when (Just msg /= previousError) (coreLift $ putStrLn msg)

@@ -55,11 +55,19 @@ echo "Built nested package"
 write_package "A, B" refreshed artifacts
 # Let the watcher see the manifest while the new module is still missing.
 sleep 2
+cat > build/project/src/Dep.idr <<'IDRIS'
+module Dep
+
+export
+base : Nat
+base = 1
+IDRIS
 cat > build/project/src/B.idr <<'IDRIS'
 module B
+import Dep
 
 value : Nat
-value = 2
+value = S base
 IDRIS
 
 wait_for_build refreshed 1 || exit 1
@@ -69,12 +77,31 @@ if ! find build/project/artifacts -name B.ttc | grep -q .; then
 fi
 echo "Rebuilt with the new module"
 
+cat > build/project/src/Dep.idr <<'IDRIS'
+module Dep
+
+export
+base : Nat
+base = 1
+IDRIS
 cat > build/project/src/B.idr <<'IDRIS'
 module B
+import Dep
 
 value : Nat
-value = 3
+value = S (S base)
 IDRIS
 
 wait_for_build refreshed 2 || exit 1
 echo "Detected edits to the new module"
+
+cat > build/project/src/Dep.idr <<'IDRIS'
+module Dep
+
+export
+base : Nat
+base = 2
+IDRIS
+
+wait_for_build refreshed 3 || exit 1
+echo "Detected edits to an imported, unlisted module"

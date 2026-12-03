@@ -618,6 +618,7 @@ addImport imp
          readImport True imp
          setNS topNS
 
+export
 readImportMeta : {auto c : Ref Ctxt Defs} ->
                  Import -> Core (Bool, (Namespace, Int))
 readImportMeta imp
@@ -684,22 +685,29 @@ addPrelude imps
        else imps
 
 export
+readHeaderSource : {auto c : Ref Ctxt Defs} ->
+                   {auto o : Ref ROpts REPLOpts} ->
+                   (path : String) -> ModuleIdent -> String -> Core Module
+readHeaderSource path origin res = do
+  -- Stop at the first :, that's definitely not part of the header, to
+  -- save lexing the whole file unnecessarily
+  setCurrentElabSource res -- for error printing purposes
+  let Right (ws, decor, mod)
+     = runParserTo (PhysicalIdrSrc origin)
+                   (isLitFile path) (is ':') res
+                   (progHdr (PhysicalIdrSrc origin))
+     | Left err => throw err
+  traverse_ recordWarning ws
+  pure mod
+
+export
 readHeader : {auto c : Ref Ctxt Defs} ->
              {auto o : Ref ROpts REPLOpts} ->
              (path : String) -> (origin : ModuleIdent) -> Core Module
 readHeader path origin
     = do Right res <- coreLift (readFile path)
             | Left err => throw (FileErr path err)
-         -- Stop at the first :, that's definitely not part of the header, to
-         -- save lexing the whole file unnecessarily
-         setCurrentElabSource res -- for error printing purposes
-         let Right (ws, decor, mod)
-            = runParserTo (PhysicalIdrSrc origin)
-                          (isLitFile path) (is ':') res
-                          (progHdr (PhysicalIdrSrc origin))
-            | Left err => throw err
-         traverse_ recordWarning ws
-         pure mod
+         readHeaderSource path origin res
 
 %foreign "scheme:collect"
 prim__gc : Int -> PrimIO ()
@@ -761,6 +769,23 @@ findCG
     = do defs <- get Ctxt
          getCG (codegen (session (options defs)))
 
+export
+importsWithPrelude : Session -> Module -> List Import
+importsWithPrelude session header =
+  if session.noprelude || moduleNS header == nsAsModuleIdent preludeNS
+     then imports header
+     else addPrelude (imports header)
+
+export
+sourceIsUnchanged : {auto c : Ref Ctxt Defs} ->
+                    Bool -> Maybe String -> String -> String -> Core Bool
+sourceIsUnchanged True (Just hashFn) ttc src = do
+  Just digest <- hashFileWith (Just hashFn) src
+    | Nothing => sourceIsUnchanged False Nothing ttc src
+  (stored, _) <- readHashes ttc
+  pure (stored == Just digest)
+sourceIsUnchanged _ _ ttc src = not <$> isTTCOutdated ttc [src]
+
 ||| Process everything in the module; return the syntax information which
 ||| needs to be written to the TTC (e.g. exported infix operators)
 ||| Returns 'Nothing' if it didn't reload anything
@@ -769,54 +794,44 @@ processMod : {auto c : Ref Ctxt Defs} ->
              {auto s : Ref Syn SyntaxInfo} ->
              {auto m : Ref MD Metadata} ->
              {auto o : Ref ROpts REPLOpts} ->
+             Bool ->
              (sourceFileName : String) ->
-             (ttcFileName : String) ->
+             (ttcFileName : Maybe String) ->
              (msg : Doc IdrisAnn) ->
              (sourcecode : String) ->
              (origin : ModuleIdent) ->
              Core (Maybe (List Error))
-processMod sourceFileName ttcFileName msg sourcecode origin
+processMod output sourceFileName ttcFileName msg sourcecode origin
     = catch (do
         setCurrentElabSource sourcecode
         session <- getSession
 
         -- Just read the header to start with (this is to get the imports and
         -- see if we can avoid rebuilding if none have changed)
-        moduleHeader <- readHeader sourceFileName origin
+        moduleHeader <- readHeaderSource sourceFileName origin sourcecode
         let ns = moduleNS moduleHeader
 
         -- Add an implicit prelude import
-        let allImports =
-          if (session.noprelude || moduleNS moduleHeader == nsAsModuleIdent preludeNS)
-             then imports moduleHeader
-             else addPrelude $ imports moduleHeader
-
+        let allImports = importsWithPrelude session moduleHeader
         importMetas <- traverse readImportMeta allImports
         let importInterfaceHashes = snd <$> importMetas
-
         defs <- get Ctxt
-        log "module.hash" 5 $ "Interface hash of " ++ show ns ++ ": " ++ show (ifaceHash defs)
-        log "module.hash" 5 $ "Import Interface hashes of " ++ show ns ++ " hashes:\n" ++
-          show (sort importInterfaceHashes)
-        storedImportInterfaceHashes <- readImportHashes ttcFileName
-        log "module.hash" 5 $ "Stored interface hashes of " ++ ttcFileName ++ ":\n" ++
-          show (sort storedImportInterfaceHashes)
-
-        let isUnchanged = if session.checkHashesInsteadOfModTime
-                             then unchangedHash (defs.options.hashFn)
-                             else (\ttc,src => not <$> (isTTCOutdated ttc [src]))
-        sourceUnchanged <- isUnchanged ttcFileName sourceFileName
-
-        incrementalOK <- not <$> missingIncremental ttcFileName
+        upToDate <- case ttcFileName of
+          Nothing => pure False
+          Just ttc => do
+            unchanged <- sourceIsUnchanged session.checkHashesInsteadOfModTime defs.options.hashFn ttc sourceFileName
+            stored <- readImportHashes ttc
+            incrementalOK <- not <$> missingIncremental ttc
+            pure (unchanged && sort importInterfaceHashes == sort stored && incrementalOK)
 
         -- If neither the source nor the interface hashes of imports have changed then no rebuilding is needed
-        if (sourceUnchanged && sort importInterfaceHashes == sort storedImportInterfaceHashes && incrementalOK)
+        if upToDate
            then -- Hashes the same, source up to date, just set the ns
                 -- for the REPL
                 do setNS (miAsNamespace ns)
                    pure Nothing
            else -- needs rebuilding
-             do iputStrLn msg
+             do when output $ iputStrLn msg
                 Right (ws, MkState decor hnames, mod) <-
                     logTime 2 ("Parsing " ++ sourceFileName) $
                       pure $ runParser (PhysicalIdrSrc origin)
@@ -874,7 +889,7 @@ processMod sourceFileName ttcFileName msg sourcecode origin
                 let errs = errs ++ totErrs ++ univErrs
 --                 coreLift $ gc
 
-                when (isNil errs) $
+                when (isJust ttcFileName && isNil errs) $
                    logTime 2 "Compile defs" $ compileAndInlineAll
 
                 -- Save the import hashes for the imports we just read.
@@ -884,25 +899,36 @@ processMod sourceFileName ttcFileName msg sourcecode origin
                 pure (Just errs))
           (\err => pure (Just [err]))
 
+||| Elaborate editor text without updating the module's on-disk artefacts.
+export
+processBuffer : {auto c : Ref Ctxt Defs} ->
+                {auto u : Ref UST UState} ->
+                {auto s : Ref Syn SyntaxInfo} ->
+                {auto m : Ref MD Metadata} ->
+                {auto o : Ref ROpts REPLOpts} ->
+                String -> ModuleIdent -> String -> Core (List Error)
+processBuffer path origin source =
+  fromMaybe [] <$> processMod False path Nothing (pretty0 "") source origin
+
 -- Process a file. Returns any errors, rather than throwing them, because there
 -- might be lots of errors collected across a whole file.
-export
-process : {auto c : Ref Ctxt Defs} ->
+processFile : {auto c : Ref Ctxt Defs} ->
           {auto m : Ref MD Metadata} ->
           {auto u : Ref UST UState} ->
           {auto s : Ref Syn SyntaxInfo} ->
           {auto o : Ref ROpts REPLOpts} ->
+          Bool ->
           (msgPrefix : Doc IdrisAnn) ->
           (buildMsg : Doc IdrisAnn) ->
           FileName ->
           (moduleIdent : ModuleIdent) ->
           Core (List Error)
-process msgPrefix buildMsg sourceFileName ident
+processFile output msgPrefix buildMsg sourceFileName ident
     = do Right res <- coreLift (readFile sourceFileName)
                | Left err => pure [FileErr sourceFileName err]
          catch (do ttcFileName <- getTTCFileName sourceFileName "ttc"
                    Just errs <- logTime 1 ("Elaborating " ++ sourceFileName) $
-                                   processMod sourceFileName ttcFileName
+                                   processMod output sourceFileName (Just ttcFileName)
                                               (msgPrefix <++> "Building" <++> buildMsg)
                                               res ident
                      | Nothing => do log "module" 10 $ show $ msgPrefix <++> "Skipping" <++> buildMsg
@@ -921,9 +947,40 @@ process msgPrefix buildMsg sourceFileName ident
                                      setIncData cg res)
                               (incrementalCGs !getSession)
 
-                           writeToTTC !(get Syn) sourceFileName ttcFileName
+                           -- Keep the recorded hash tied to the text we elaborated.
+                           defs <- get Ctxt
+                           sourceHash <- hashFileWith defs.options.hashFn sourceFileName
+                           Right current <- coreLift (readFile sourceFileName)
+                             | Left err => throw (FileErr sourceFileName err)
+                           unless (current == res) $
+                             throw (GenericMsg EmptyFC ("Source changed during build: " ++ sourceFileName))
+                           writeTTCWithSourceHash !(get Syn) sourceHash ttcFileName
                            ttmFileName <- getTTCFileName sourceFileName "ttm"
                            writeToTTM ttmFileName
                            pure []
                       else do pure errs)
                (\err => pure [err])
+
+export
+process : {auto c : Ref Ctxt Defs} ->
+          {auto m : Ref MD Metadata} ->
+          {auto u : Ref UST UState} ->
+          {auto s : Ref Syn SyntaxInfo} ->
+          {auto o : Ref ROpts REPLOpts} ->
+          (msgPrefix : Doc IdrisAnn) ->
+          (buildMsg : Doc IdrisAnn) ->
+          FileName ->
+          (moduleIdent : ModuleIdent) ->
+          Core (List Error)
+process = processFile True
+
+export
+processQuiet : {auto c : Ref Ctxt Defs} ->
+          {auto m : Ref MD Metadata} ->
+          {auto u : Ref UST UState} ->
+          {auto s : Ref Syn SyntaxInfo} ->
+          {auto o : Ref ROpts REPLOpts} ->
+          FileName ->
+          (moduleIdent : ModuleIdent) ->
+          Core (List Error)
+processQuiet = processFile False (pretty0 "") (pretty0 "")

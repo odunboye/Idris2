@@ -160,36 +160,22 @@ needsBuildingTime sourceFile ttcFile depFiles
 ||| so a change to a dep's implementation that does not alter its public
 ||| interface will not trigger a rebuild of the current module.
 needsBuildingHash : {auto c : Ref Ctxt Defs} ->
-                    (sourceFile : String) -> (ttcFile : String) ->
-                    (depFiles : List String) -> Core Bool
-needsBuildingHash sourceFile ttcFile depFiles
-  = do defs <- get Ctxt
-       sourceUnchanged <- unchangedHash defs.options.hashFn ttcFile sourceFile
-       if not sourceUnchanged
-         then pure True   -- own source changed → always rebuild
-         else catch checkDepIfaceHashes (\_ => pure True)
-             -- ^ if anything goes wrong reading stored/dep hashes, be
-             --   conservative: assume a dep's interface may have changed
-  where
-    checkDepIfaceHashes : Core Bool
-    checkDepIfaceHashes
-      = do -- Compare each dep's CURRENT interface hash against the interface
-           -- hash we stored the last time we compiled this module.  If all
-           -- interface hashes are unchanged we can skip recompilation even
-           -- when a dep's source file was touched.
-           storedIfaceHashes <- readImportHashes ttcFile  -- List (Namespace, Int)
-           currentIfaceHashes <- mapMaybe id <$>
-             traverse (\dep => catch
-                                 (do depTTC <- getTTCFileName dep "ttc"
-                                     (_, h) <- readHashes depTTC
-                                     pure (Just h))
-                                 (\_ => pure Nothing))
-               depFiles
-           -- Compare sorted value lists: different length means a dep was
-           -- added or removed; different values means an interface changed.
-           let storedValues  = sort (snd <$> storedIfaceHashes)
-           let currentValues = sort currentIfaceHashes
-           pure (storedValues /= currentValues)
+                    {auto o : Ref ROpts REPLOpts} ->
+                    String -> String -> List String -> Core Bool
+needsBuildingHash sourceFile ttcFile depFiles = do
+  defs <- get Ctxt
+  case defs.options.hashFn of
+    Nothing => needsBuildingTime sourceFile ttcFile depFiles
+    Just hashFn => catch
+      (do True <- sourceIsUnchanged True (Just hashFn) ttcFile sourceFile
+            | False => pure True
+          origin <- ctxtPathToNS sourceFile
+          session <- getSession
+          header <- readHeader sourceFile origin
+          current <- traverse readImportMeta (importsWithPrelude session header)
+          stored <- readImportHashes ttcFile
+          pure (sort (map snd current) /= sort stored))
+      (\_ => pure True)
 
 export
 needsBuilding :
@@ -235,14 +221,13 @@ needsBuilding sourceFile ttcFile depFiles
          | Left err => throw (FileErr ttcFile err)
        pure True
 
-export
-buildMod : {auto c : Ref Ctxt Defs} ->
+buildModWithOutput : {auto c : Ref Ctxt Defs} ->
            {auto m : Ref MD Metadata} ->
            {auto s : Ref Syn SyntaxInfo} ->
            {auto o : Ref ROpts REPLOpts} ->
-           FC -> Nat -> Nat -> BuildMod ->
+           Bool -> FC -> Nat -> Nat -> BuildMod ->
            Core (List Error)
-buildMod loc num len mod
+buildModWithOutput output loc num len mod
    = do clearCtxt; addPrimitives
         lazyActive True; setUnboundImplicits True
 
@@ -275,10 +260,21 @@ buildMod loc num len mod
                   = pretty0 mod.buildNS
                     <++> parens (pretty0 sourceFile)
               log "import.file" 10 $ "Processing " ++ sourceFile
-              process {u} {m} msgPrefix buildMsg sourceFile modNamespace
+              if output
+                 then process {u} {m} msgPrefix buildMsg sourceFile modNamespace
+                 else processQuiet {u} {m} sourceFile modNamespace
 
-        ws <- emitWarningsAndErrors (if null errs then ferrs else errs)
+        ws <- if output then emitWarningsAndErrors (if null errs then ferrs else errs) else pure []
         pure (ws ++ if null errs then ferrs else ferrs ++ errs)
+
+export
+buildMod : {auto c : Ref Ctxt Defs} ->
+           {auto m : Ref MD Metadata} ->
+           {auto s : Ref Syn SyntaxInfo} ->
+           {auto o : Ref ROpts REPLOpts} ->
+           FC -> Nat -> Nat -> BuildMod ->
+           Core (List Error)
+buildMod = buildModWithOutput True
 
 export
 buildMods : {auto c : Ref Ctxt Defs} ->
@@ -321,6 +317,44 @@ buildDeps fname
                        pure []
               errs => pure errs -- Error happened, give up
 
+||| Recheck the dependencies of an unsaved document and elaborate its buffer
+||| using the real module identity, leaving its disk cache untouched.
+export
+checkBuffer : {auto c : Ref Ctxt Defs} ->
+              {auto s : Ref Syn SyntaxInfo} ->
+              {auto o : Ref ROpts REPLOpts} ->
+              {auto u : Ref UST UState} ->
+              {auto m : Ref MD Metadata} ->
+              String -> String -> Core (List Error)
+checkBuffer file source = catch
+  (do origin <- ctxtPathToNS file
+      header <- readHeaderSource file origin source
+      deps <- dependencies origin [] (map path (imports header))
+      errs <- buildQuietly deps
+      clearCtxt; addPrimitives
+      lazyActive True; setUnboundImplicits True
+      put MD (initMetadata (PhysicalIdrSrc origin))
+      put Syn initSyntax
+      if null errs then processBuffer file origin source else pure errs)
+  (\err => pure [err])
+  where
+    dependencies : ModuleIdent -> List BuildMod -> List ModuleIdent -> Core (List BuildMod)
+    dependencies origin done [] = pure done
+    dependencies origin done (dep :: rest) = do
+      mods <- catch (do sourcePath <- nsToSource EmptyFC dep
+                        getBuildMods EmptyFC done sourcePath)
+                    (\case ModuleNotFound {} => pure []; err => throw err)
+      when (any ((== origin) . buildNS) mods) $
+        throw (CyclicImports [origin, dep, origin])
+      dependencies origin (done ++ filter (\m => all ((/= m.buildFile) . buildFile) done) mods) rest
+
+    buildQuietly : List BuildMod -> Core (List Error)
+    buildQuietly [] = pure []
+    buildQuietly (mod :: rest) = do
+      [] <- buildModWithOutput False EmptyFC 1 1 mod
+        | errs => pure errs
+      buildQuietly rest
+
 getAllBuildMods : {auto c : Ref Ctxt Defs} ->
                   {auto o : Ref ROpts REPLOpts} ->
                   FC -> (done : List BuildMod) ->
@@ -330,6 +364,11 @@ getAllBuildMods fc done [] = pure done
 getAllBuildMods fc done (f :: fs)
     = do ms <- getBuildMods fc done f
          getAllBuildMods fc (ms ++ done) fs
+
+export
+packageBuildGraph : {auto c : Ref Ctxt Defs} -> {auto o : Ref ROpts REPLOpts} ->
+                    List String -> Core (List BuildMod)
+packageBuildGraph = getAllBuildMods EmptyFC []
 
 export
 buildAll : {auto c : Ref Ctxt Defs} ->
