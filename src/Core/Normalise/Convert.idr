@@ -472,8 +472,8 @@ mutual
       = do empty <- clearDefs defs
            xtm <- quote empty env x
            ytm <- quote empty env y
-           xtm' <- applyTransformsWith spend env xtm
-           ytm' <- applyTransformsWith spend env ytm
+           xtm' <- applyDefinitionalRewrites spend env xtm
+           ytm' <- applyDefinitionalRewrites spend env ytm
            if eqTerm xtm xtm' && eqTerm ytm ytm'
               then pure False
               else do fullDefs <- get Ctxt

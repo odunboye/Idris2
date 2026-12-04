@@ -15,7 +15,12 @@ ruleError fc name reason =
   throw (GenericMsg fc ("Checked rewrite " ++ show name ++ ": " ++ reason))
 
 isChecked : Transform -> Bool
-isChecked (MkTransform checked _ _ _ _) = checked
+isChecked (MkTransform CheckedRewrite _ _ _ _) = True
+isChecked _ = False
+
+isDefinitional : Transform -> Bool
+isDefinitional (MkTransform CodegenTransform _ _ _ _) = False
+isDefinitional _ = True
 
 covering
 convertRule : {auto c : Ref Ctxt Defs} ->
@@ -213,66 +218,74 @@ data Upd : Type where
 covering
 trans : {auto c : Ref Ctxt Defs} ->
         {auto u : Ref Upd Bool} ->
-        (FC -> Name -> Core ()) -> Env Term vars -> List (FC, Term vars) -> Term vars ->
+        (Transform -> Bool) -> (FC -> Name -> Core ()) ->
+        Env Term vars -> List (FC, Term vars) -> Term vars ->
         Core (Term vars)
-trans note env stk (Ref fc Func fn)
+trans allow note env stk (Ref fc Func fn)
     = do defs <- get Ctxt
          case lookup fn (transforms defs) of
               Nothing => pure (unload stk (Ref fc Func fn))
               Just ts =>
                 let fullapp = unload stk (Ref fc Func fn) in
-                case apply ts fullapp of
+                case apply (filter allow ts) fullapp of
                   Nothing => pure fullapp
                   Just (name, rewritten) => do
                     note fc name
                     put Upd True
                     pure rewritten
-trans note env stk (Meta fc n i args)
-    = do args' <- traverse (trans note env []) args
+trans allow note env stk (Meta fc n i args)
+    = do args' <- traverse (trans allow note env []) args
          pure $ unload stk (Meta fc n i args')
-trans note env stk (Bind fc x b sc)
-    = do b' <- traverse (trans note env []) b
-         sc' <- trans note (b' :: env) [] sc
+trans allow note env stk (Bind fc x b sc)
+    = do b' <- traverse (trans allow note env []) b
+         sc' <- trans allow note (b' :: env) [] sc
          pure $ unload stk (Bind fc x b' sc')
-trans note env stk (App fc fn arg)
-    = do arg' <- trans note env [] arg
-         trans note env ((fc, arg') :: stk) fn
-trans note env stk (TDelayed fc r tm)
-    = do tm' <- trans note env [] tm
+trans allow note env stk (App fc fn arg)
+    = do arg' <- trans allow note env [] arg
+         trans allow note env ((fc, arg') :: stk) fn
+trans allow note env stk (TDelayed fc r tm)
+    = do tm' <- trans allow note env [] tm
          pure $ unload stk (TDelayed fc r tm')
-trans note env stk (TDelay fc r ty tm)
-    = do ty' <- trans note env [] ty
-         tm' <- trans note env [] tm
+trans allow note env stk (TDelay fc r ty tm)
+    = do ty' <- trans allow note env [] ty
+         tm' <- trans allow note env [] tm
          pure $ unload stk (TDelay fc r ty' tm')
-trans note env stk (TForce fc r tm)
-    = do tm' <- trans note env [] tm
+trans allow note env stk (TForce fc r tm)
+    = do tm' <- trans allow note env [] tm
          pure $ unload stk (TForce fc r tm')
-trans note env stk tm = pure $ unload stk tm
+trans allow note env stk tm = pure $ unload stk tm
 
 covering
 transLoop : {auto c : Ref Ctxt Defs} ->
-            (FC -> Name -> Core ()) -> Nat -> Env Term vars -> Term vars -> Core (Term vars)
-transLoop note Z env tm = pure tm
-transLoop note (S k) env tm
+            (Transform -> Bool) -> (FC -> Name -> Core ()) ->
+            Nat -> Env Term vars -> Term vars -> Core (Term vars)
+transLoop allow note Z env tm = pure tm
+transLoop allow note (S k) env tm
     = do u <- newRef Upd False
-         tm' <- trans note env [] tm
+         tm' <- trans allow note env [] tm
          upd <- get Upd
          if upd -- If there was a transform applied, go around again until
                 -- we hit the threshold
-            then transLoop note k env tm'
+            then transLoop allow note k env tm'
             else pure tm'
 
-export
 covering
 applyTransformsWith : {auto c : Ref Ctxt Defs} ->
-                      (FC -> Name -> Core ()) -> Env Term vars ->
-                      Term vars -> Core (Term vars)
-applyTransformsWith note env tm = do
+                      (Transform -> Bool) -> (FC -> Name -> Core ()) ->
+                      Env Term vars -> Term vars -> Core (Term vars)
+applyTransformsWith allow note env tm = do
   resolveTransforms
-  transLoop note 5 env tm
+  transLoop allow note 5 env tm
 
 export
 covering
 applyTransforms : {auto c : Ref Ctxt Defs} ->
                   Env Term vars -> Term vars -> Core (Term vars)
-applyTransforms = applyTransformsWith (\_, _ => pure ())
+applyTransforms = applyTransformsWith (const True) (\_, _ => pure ())
+
+export
+covering
+applyDefinitionalRewrites : {auto c : Ref Ctxt Defs} ->
+                            (FC -> Name -> Core ()) -> Env Term vars ->
+                            Term vars -> Core (Term vars)
+applyDefinitionalRewrites = applyTransformsWith isDefinitional

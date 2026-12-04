@@ -20,19 +20,19 @@ applyHead name = App EmptyFC (Ref EmptyFC Func name)
 start : Name -> Term []
 start name = applyHead name (PrimVal EmptyFC (I 0))
 
-probe : Bool -> Core Bool
-probe grows = do
+probe : TransformKind -> Bool -> Core Bool
+probe kind grows = do
   c <- newRef Ctxt !initDefs
   if grows
     then addTransform EmptyFC
-           (MkTransform False f [] (start f) (applyHead f (start f)))
-    else do addTransform EmptyFC (MkTransform False f [] (start f) (start g))
-            addTransform EmptyFC (MkTransform False g [] (start g) (start f))
+           (MkTransform kind f [] (start f) (applyHead f (start f)))
+    else do addTransform EmptyFC (MkTransform kind f [] (start f) (start g))
+            addTransform EmptyFC (MkTransform kind g [] (start g) (start f))
   convert !(get Ctxt) [] (start f) (start other)
 
 check : String -> Bool -> IO ()
 check label grows =
-  coreRun (probe grows)
+  coreRun (probe DefinitionalRewrite grows)
     (\err => case err of
        GenericMsg _ msg =>
          if "Definitional rewrite budget exhausted" `isPrefixOf` msg
@@ -48,3 +48,9 @@ main : IO ()
 main = do
   check "Cycle" False
   check "Growth" True
+  coreRun (probe CodegenTransform False)
+    (\err => do printLn err
+                exitFailure)
+    (\result => if result
+                   then exitFailure
+                   else putStrLn "Codegen transforms did not affect conversion")

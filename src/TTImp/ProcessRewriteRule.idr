@@ -102,7 +102,7 @@ proofIsDefined defs name = check empty [name]
 ||| Looks up `lemmaName` in the context, peels its Pi-telescope, extracts
 ||| the LHS and RHS of the innermost equality, and calls `addTransform`.
 ||| The LHS head function determines which transforms fire during
-||| conversion checking (via `applyTransforms` in the Convert fallback).
+||| conversion checking (via `applyDefinitionalRewrites` in the Convert fallback).
 export
 processRewriteRule : {auto c : Ref Ctxt Defs} ->
                      FC -> Bool -> Name -> Core ()
@@ -130,7 +130,7 @@ processRewriteRule fc checked lemmaName
                            "Type of " ++ show lemmaName ++
                            (if checked then " must end in a homogeneous equality"
                                        else " is not an equality: expected (a = b) or Pi .. -> ... -> a = b"))
-                   let rule = MkTransform checked fullName env lhsTm rhsTm
+                   let rule = MkTransform (if checked then CheckedRewrite else DefinitionalRewrite) fullName env lhsTm rhsTm
                    checkTransformRegistration fc rule
                    addTransform fc rule
                    addHash (the Int (if checked then 1 else 0))

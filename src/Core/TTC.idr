@@ -1241,11 +1241,22 @@ TTC GlobalDef where
                                      mul Scope.empty (specified Public) unchecked False [] refs refsR
                                      False False True def cdef Nothing [] Nothing [] [] [])
 
+TTC TransformKind where
+  toBuf CodegenTransform = tag 0
+  toBuf DefinitionalRewrite = tag 1
+  toBuf CheckedRewrite = tag 2
+
+  fromBuf = case !getTag of
+    0 => pure CodegenTransform
+    1 => pure DefinitionalRewrite
+    2 => pure CheckedRewrite
+    _ => corrupt "TransformKind"
+
 export
 TTC Transform where
-  toBuf (MkTransform {vars} checked n env lhs rhs)
+  toBuf (MkTransform {vars} kind n env lhs rhs)
       = do toBuf vars
-           toBuf checked
+           toBuf kind
            toBuf n
            toBuf env
            toBuf lhs
@@ -1253,12 +1264,12 @@ TTC Transform where
 
   fromBuf
       = do vars <- fromBuf
-           checked <- fromBuf
+           kind <- fromBuf
            n <- fromBuf
            env <- fromBuf
            lhs <- fromBuf
            rhs <- fromBuf
-           pure (MkTransform {vars} checked n env lhs rhs)
+           pure (MkTransform {vars} kind n env lhs rhs)
 
 -- decode : Context -> Int -> (update : Bool) -> ContextEntry -> Core GlobalDef
 Core.Context.decode gam idx update (Coded ns bin)

@@ -35,7 +35,7 @@ processTransform eopts nest env fc tn_in lhs rhs
                        checkTermSub tidx InExpr (InTrans :: eopts) nest' env' env sub' rhs (gnf env' lhsty)
          clearHoleLHS
          logTerm "transform.rhs" 3 "Transform RHS" rhstm
-         let rule = MkTransform False tn env' lhstm rhstm
+         let rule = MkTransform CodegenTransform tn env' lhstm rhstm
          checkTransformRegistration fc rule
          addTransform fc rule
          addHashWithNames tn

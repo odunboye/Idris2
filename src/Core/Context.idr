@@ -365,16 +365,17 @@ newDef fc n rig vars ty vis def
         , univCalls = []
         }
 
--- Rewrite rules, applied after type checking, for runtime code only
--- LHS and RHS must have the same type, but we don't (currently) require that
--- the result still type checks (which might happen e.g. if transforming to a
--- faster implementation with different behaviour)
+public export
+data TransformKind = CodegenTransform | DefinitionalRewrite | CheckedRewrite
+
+-- A codegen transform can change runtime behaviour. Only rules derived
+-- from equality proofs may run during type conversion.
 -- (Q: Do we need the 'Env' here? Usually we end up needing an 'Env' with a
 -- 'NF but we're working with terms rather than values...)
 public export
 data Transform : Type where
      MkTransform : {vars : _} ->
-                   Bool -> -- checked definitional rewrite
+                   TransformKind ->
                    Name -> -- name for identifying the rule
                    Env Term vars -> Term vars -> Term vars -> Transform
 
@@ -1047,12 +1048,12 @@ HasNames GlobalDef where
 
 export
 HasNames Transform where
-  full gam (MkTransform checked n env lhs rhs)
-      = pure $ MkTransform checked !(full gam n) !(full gam env)
+  full gam (MkTransform kind n env lhs rhs)
+      = pure $ MkTransform kind !(full gam n) !(full gam env)
                            !(full gam lhs) !(full gam rhs)
 
-  resolved gam (MkTransform checked n env lhs rhs)
-      = pure $ MkTransform checked !(resolved gam n) !(resolved gam env)
+  resolved gam (MkTransform kind n env lhs rhs)
+      = pure $ MkTransform kind !(resolved gam n) !(resolved gam env)
                            !(resolved gam lhs) !(resolved gam rhs)
 
 -- Return all the currently defined names
