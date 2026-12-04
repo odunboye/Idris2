@@ -348,39 +348,23 @@ static size_t cc_roots_cap = 0;
  * cc_roots_push (realloc + length increment) and on the header bit flips,
  * producing duplicated buffer entries, lost entries, or torn headers.
  *
- * Recursive because cycle collection invokes user finalizers via
- * idris2_apply_closure on GC_POINTER_TAG values, and those finalizers can
- * re-enter idris2_removeReference -> possibleCycleRoot on the same thread
- * while we still hold the lock.  pthread_once initializes the mutex lazily
- * so we don't need a constructor hook. */
+ * A finalizer can re-enter the collector lock on the owning thread. The
+ * thread-local depth handles that nesting. Only the outermost acquisition
+ * and release call pthreads; other threads still take the same mutex. */
 #ifndef IDRIS2_NO_THREADS
-static pthread_mutex_t cc_mutex;
-static pthread_once_t cc_mutex_once = PTHREAD_ONCE_INIT;
-
-/* Must be declared before CC_LOCK/CC_UNLOCK macros since the wrapper
- * functions (idris2_cc_lock/cc_unlock) expand those macros and need
- * this variable in scope. */
+static pthread_mutex_t cc_mutex = PTHREAD_MUTEX_INITIALIZER;
 static _Thread_local int idris2_cc_lock_depth = 0;
-
-static void cc_mutex_init(void) {
-  pthread_mutexattr_t attr;
-  pthread_mutexattr_init(&attr);
-  pthread_mutexattr_settype(&attr, PTHREAD_MUTEX_RECURSIVE);
-  IDRIS2_REFC_VERIFY(pthread_mutex_init(&cc_mutex, &attr) == 0,
-                     "cc_mutex init failed");
-  pthread_mutexattr_destroy(&attr);
-}
 
 #define CC_LOCK()                                                              \
   do {                                                                         \
-    pthread_once(&cc_mutex_once, cc_mutex_init);                               \
-    pthread_mutex_lock(&cc_mutex);                                             \
-    idris2_cc_lock_depth++;                                                    \
+    if (idris2_cc_lock_depth == 0)                                             \
+      pthread_mutex_lock(&cc_mutex);                                          \
+    idris2_cc_lock_depth++;                                                   \
   } while (0)
 #define CC_UNLOCK()                                                            \
   do {                                                                         \
-    idris2_cc_lock_depth--;                                                    \
-    pthread_mutex_unlock(&cc_mutex);                                           \
+    if (--idris2_cc_lock_depth == 0)                                           \
+      pthread_mutex_unlock(&cc_mutex);                                        \
   } while (0)
 #else
 #define CC_LOCK() ((void)0)
