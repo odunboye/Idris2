@@ -1123,12 +1123,22 @@ Range Nat where
            then countFrom x (plus (minus y x))
            else countFrom x (\n => minus n (minus x y))
 
+||| The list `[x, step x, ..., y]` built by stepping from `y` back towards `x` with a
+||| tail call: no Stream, no per-element closures, constant stack, and it stops at `x`
+||| by equality so it cannot wrap past either end of a bounded type.
+||| `step` must reach `x` from `y` (the caller passes the direction).
+public export
+covering
+rangeBackTo : Eq a => (a -> a) -> a -> a -> List a -> List a
+rangeBackTo step x n acc =
+  if n == x then n :: acc else rangeBackTo step x (step n) (n :: acc)
+
 public export
 (Integral a, Ord a, Neg a) => Range a where
   rangeFromTo x y = case compare x y of
-    LT => assert_total $ takeUntil (>= y) (countFrom x (+1))
+    LT => let one = 1 in assert_total $ rangeBackTo (\n => n - one) x y []
     EQ => pure x
-    GT => assert_total $ takeUntil (<= y) (countFrom x (\x => x-1))
+    GT => let one = 1 in assert_total $ rangeBackTo (\n => n + one) x y []
   rangeFromThenTo x y z = case compare (z - x) (z - y) of
     -- Go down
     LT => assert_total $ takeBefore (< z) (countFrom x (\n => n - (x - y)))
