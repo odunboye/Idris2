@@ -1,0 +1,19 @@
+. ../../testutils.sh
+set -e
+
+root=$(cd ../../.. && pwd)
+runtime=${REFC_VALIDATION_RUNTIME:-"$root/support/refc"}
+support=${IDRIS2_REFC_SUPPORT_LIB:-"$root/support/c/libidris2_support.a"}
+
+idris2_no_clean --cg refc -o scalar_divmod Main.idr
+# The planner must have taken the loops and the guarded Prelude div/mod methods.
+grep -q '__idris2_refc_scalar_Main_loop' build/exec/scalar_divmod.c
+grep -q '__idris2_refc_scalar_Main_f' build/exec/scalar_divmod.c
+grep -q '__idris2_refc_scalar_Prelude_Num_mod' build/exec/scalar_divmod.c
+$VALGRIND ./build/exec/scalar_divmod
+
+# Scalar helpers must agree with the boxed runtime functions.
+${CC:-cc} ${CPPFLAGS:-} ${CFLAGS:-} -I"$root/support/refc" -I"$root/support/c" \
+  divmod_prop.c "$runtime/libidris2_refc.a" "$support" \
+  ${LDFLAGS:-} -lgmp -lpthread -o build/divmod_prop
+$VALGRIND ./build/divmod_prop

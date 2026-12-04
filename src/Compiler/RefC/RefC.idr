@@ -1831,13 +1831,16 @@ additionalFFIStub name argTypes retType =
 
 -- Only emit a scalar worker after all paths have been checked. The boxed
 -- wrapper remains the public ABI, including for closures and indirect calls.
-data ScalarRep = Number PrimType | Predicate | BorrowedBuffer | ErasedWorld
+-- IntegerLiteral is compile-time only: it has no C local and exists to fold
+-- cast-Integer-Int of a literal (how `fromInteger` on an Int literal arrives).
+data ScalarRep = Number PrimType | Predicate | BorrowedBuffer | ErasedWorld | IntegerLiteral Integer
 
 Eq ScalarRep where
     Number a == Number b = a == b
     Predicate == Predicate = True
     BorrowedBuffer == BorrowedBuffer = True
     ErasedWorld == ErasedWorld = True
+    IntegerLiteral a == IntegerLiteral b = a == b
     _ == _ = False
 
 nativeType : PrimType -> Maybe String
@@ -1859,6 +1862,7 @@ scalarType (Number ty) = nativeType ty
 scalarType Predicate = Just "int"
 scalarType BorrowedBuffer = Just "void *"
 scalarType ErasedWorld = Just "void *"
+scalarType (IntegerLiteral _) = Nothing
 
 scalarConstant : Constant -> Maybe (ScalarRep, String)
 scalarConstant c = do
@@ -1876,6 +1880,14 @@ scalarComparison (GTE ty) = Just (ty, ">=")
 scalarComparison (GT ty) = Just (ty, ">")
 scalarComparison _ = Nothing
 
+signedIntType : PrimType -> Bool
+signedIntType IntType = True
+signedIntType Int8Type = True
+signedIntType Int16Type = True
+signedIntType Int32Type = True
+signedIntType Int64Type = True
+signedIntType _ = False
+
 scalarArithmetic : PrimFn 2 -> Maybe (PrimType, String)
 scalarArithmetic (Add ty) = Just (ty, "+")
 scalarArithmetic (Sub ty) = Just (ty, "-")
@@ -1883,6 +1895,9 @@ scalarArithmetic (Mul ty) = Just (ty, "*")
 scalarArithmetic (BAnd ty) = Just (ty, "&")
 scalarArithmetic (BOr ty) = Just (ty, "|")
 scalarArithmetic (BXOr ty) = Just (ty, "^")
+-- Euclidean division, as in idris2_div_Int64/idris2_mod_Int64; see scalarBinary.
+scalarArithmetic (Div ty) = if signedIntType ty then Just (ty, "div") else Nothing
+scalarArithmetic (Mod ty) = if signedIntType ty then Just (ty, "mod") else Nothing
 scalarArithmetic _ = Nothing
 
 unsignedScalar : PrimType -> Bool
@@ -1909,7 +1924,9 @@ signedWidth _ = Nothing
 scalarBinary : PrimType -> String -> String -> String -> Maybe String
 scalarBinary ty op x y = do
     ct <- nativeType ty
-    if ty == DoubleType
+    if op == "div" || op == "mod"
+      then Just "((\{ct})idris2_scalar_\{op}_i64((int64_t)\{x}, (int64_t)\{y}))"
+      else if ty == DoubleType
         then if op == "+" || op == "-" || op == "*" then Just "(\{x} \{op} \{y})" else Nothing
         else if ty == CharType then Nothing else
             let bits = "((uint64_t)\{x} \{op} (uint64_t)\{y})" in
@@ -1972,6 +1989,11 @@ scalarPlan comparisons workers self params ty env (AV _ v) = do
 scalarPlan comparisons workers self params ty env (APrimVal _ c) = do
     (rep, value) <- scalarConstant c
     Just (scalarValue rep value)
+scalarPlan _ _ _ _ _ env (AOp _ Nothing (Cast IntegerType IntType) [ALocal i]) = do
+    IntegerLiteral n <- lookup i env | _ => Nothing
+    if n < -9223372036854775808 || n > 9223372036854775807 then Nothing else
+        Just (scalarValue (Number IntType)
+                 (if n == -9223372036854775808 then "(-9223372036854775807 - 1)" else show n))
 scalarPlan _ _ _ _ _ env (AOp _ Nothing (Cast from to) [x]) = do
     ct <- scalarCast from to
     operand <- scalarOperand env from x
@@ -2049,6 +2071,14 @@ scalarPlan _ workers _ _ _
              "} else {",
              "    \{output otherwise};",
              "}"]
+scalarPlan comparisons workers self params ty env (ALet _ i (APrimVal _ (BI n)) body) =
+    scalarPlan comparisons workers self params ty (insert i (IntegerLiteral n) env) body
+-- A diverging default (an unhandled case such as division by zero) takes the
+-- function's result type; it never produces a value.
+scalarPlan _ _ _ _ ty env (ALet _ i (APrimVal _ (Str msg)) (AOp _ Nothing Crash [_, ALocal j])) =
+    if i /= j then Nothing else
+        Just $ MkScalarPlan (Number ty) $ \_ =>
+            ["idris2_crash((Value*)idris2_mkString((char*)\{cStringQuoted msg}));", "IDRIS2_ABORT();"]
 scalarPlan comparisons workers self params ty env (ALet _ i value body) = do
     v <- scalarPlan comparisons workers self params ty env value
     ct <- scalarType v.rep
@@ -2425,6 +2455,8 @@ createCFunctions {internalWorker} scalarPlans schemaPlans scalarWorkers comparis
                     rhs = case rep of
                         BorrowedBuffer => "((Value_Buffer *)\{value})->buffer"
                         ErasedWorld => "NULL"
+                        -- compile-time only; a parameter is never a literal
+                        IntegerLiteral _ => "NULL"
                         Number type => "idris2_vp_to_\{cPrimType type}(\{value})"
                         Predicate => "idris2_extractInt(\{value})"
                 emit EmptyFC "\{fromMaybe ct (scalarType rep)} \{tmp} = \{rhs};")

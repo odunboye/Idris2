@@ -108,6 +108,24 @@ Value *idris2_mod_Int32(Value *x, Value *y);
 Value *idris2_mod_Int64(Value *x, Value *y);
 Value *idris2_mod_Integer(Value *x, Value *y);
 
+/* Euclidean div/mod on signed values, identical to idris2_div_Int64 and
+ * idris2_mod_Int64 but without boxing. Used by scalar workers emitted by the
+ * compiler. Narrower Int types widen to int64_t and truncate the result. */
+static inline int64_t idris2_scalar_mod_i64(int64_t n, int64_t d) {
+  if (d == 0) IDRIS2_ABORT();
+  if (d == -1) return 0; /* avoids INT64_MIN % -1 */
+  int64_t r = n % d;
+  if (r < 0) r = (int64_t)((uint64_t)r + (d < 0 ? -(uint64_t)d : (uint64_t)d));
+  return r;
+}
+static inline int64_t idris2_scalar_div_i64(int64_t n, int64_t d) {
+  if (d == 0) IDRIS2_ABORT();
+  if (d == -1) return (int64_t)(0 - (uint64_t)n);
+  int64_t q = n / d;
+  if (n % d < 0) q += (d > 0) ? -1 : 1;
+  return q;
+}
+
 /* Unsigned left shift avoids signed-negative/overflow UB. */
 static inline uint64_t idris2_shift_left_bits(uint64_t bits, uint64_t count) {
   return count < 64 ? bits << count : UINT64_C(0);
