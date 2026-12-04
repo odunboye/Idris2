@@ -330,26 +330,30 @@ Value *idris2_mod_Int8(Value *x, Value *y) {
   int8_t num = idris2_vp_to_Int8(x);
   int8_t denom = idris2_vp_to_Int8(y);
   denom = (denom < 0) ? -denom : denom;
-  return (Value *)idris2_mkInt8(num % denom + (num < 0 ? denom : 0));
+  int8_t rem = num % denom; /* euclidean: remainder is never negative */
+  return (Value *)idris2_mkInt8(rem < 0 ? rem + denom : rem);
 }
 
 Value *idris2_mod_Int16(Value *x, Value *y) {
   int16_t num = idris2_vp_to_Int16(x);
   int16_t denom = idris2_vp_to_Int16(y);
   denom = (denom < 0) ? -denom : denom;
-  return (Value *)idris2_mkInt16(num % denom + (num < 0 ? denom : 0));
+  int16_t rem = num % denom; /* euclidean: remainder is never negative */
+  return (Value *)idris2_mkInt16(rem < 0 ? rem + denom : rem);
 }
 Value *idris2_mod_Int32(Value *x, Value *y) {
   int32_t num = idris2_vp_to_Int32(x);
   int32_t denom = idris2_vp_to_Int32(y);
   denom = (denom < 0) ? -denom : denom;
-  return (Value *)idris2_mkInt32(num % denom + (num < 0 ? denom : 0));
+  int32_t rem = num % denom; /* euclidean: remainder is never negative */
+  return (Value *)idris2_mkInt32(rem < 0 ? rem + denom : rem);
 }
 Value *idris2_mod_Int64(Value *x, Value *y) {
   int64_t num = idris2_vp_to_Int64(x);
   int64_t denom = idris2_vp_to_Int64(y);
   denom = (denom < 0) ? -denom : denom;
-  return (Value *)idris2_mkInt64(num % denom + (num < 0 ? denom : 0));
+  int64_t rem = num % denom; /* euclidean: remainder is never negative */
+  return (Value *)idris2_mkInt64(rem < 0 ? rem + denom : rem);
 }
 Value *idris2_mod_Integer(Value *x, Value *y) {
 #ifndef IDRIS2_NO_GMP
