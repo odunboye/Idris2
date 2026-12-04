@@ -144,6 +144,16 @@ should target this file (`CHANGELOG_NEXT`).
   generated code calls `idris2_cast_string_to_*`.
 * Fix missing FFI of Data.Buffer.
 
+#### Chez Backend
+
+* `channelGetWithTimeout` now measures its timeout against the real elapsed
+  time. It used to count only the requested 10µs sleeps, which last much
+  longer in practice, so it waited several times the requested time (about 7x
+  on Linux). Its polling loop does not allocate, so it cannot trigger a
+  garbage collection that would stall it while another thread is blocked in a
+  foreign call such as `usleep`. The `chez/channels009` test, turned off
+  because it blocked the Windows CI, is enabled again.
+
 ### Library changes
 
 #### Base
@@ -157,3 +167,7 @@ should target this file (`CHANGELOG_NEXT`).
 * Implemented core interfaces for `Data.Singleton`
 * `fromList` and `toList` for `Data.Vect` rewritten so that they are optimized away during codegen.
 * Reduced the fixities of `Data.Record` operators `:-:`, `:-` and `:+` to 0.
+* On the Chez backend, `sleep`, `usleep`, `system`, `pclose` and `popen2Wait`
+  no longer stop other threads while they wait. They were plain C calls, and a
+  thread blocked in one made every other thread wait at its next garbage
+  collection until the call returned.
