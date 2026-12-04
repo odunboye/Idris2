@@ -14,11 +14,12 @@ import Core.Context
 import Core.Context.Log
 import Core.Core
 import Core.Env
+import Core.Hash
 import Core.Normalise.Eval
 import Core.Normalise.Quote
+import Core.Termination
 import Core.Transform
 import Core.TT
-import Core.Termination
 import Core.Value
 
 import Libraries.Data.NameMap
@@ -37,21 +38,36 @@ peelPis env tm = (_ ** (env, tm))
 -- whether it is an application of the equality type constructor.
 -- If so, return (lhsTm, rhsTm) both in scope vars.
 extractEqSides : {auto c : Ref Ctxt Defs} -> {vars : _} ->
-                 Defs -> Env Term vars -> Term vars ->
+                 Bool -> Defs -> Env Term vars -> Term vars ->
                  Core (Maybe (Term vars, Term vars))
-extractEqSides defs env body
+extractEqSides checked defs env body
     = do nfBody <- nf defs env body
          case nfBody of
               NTCon _ eqName _ args =>
-                do True <- isEqualTy eqName
+                do actual <- getFullName eqName
+                   supported <- if checked
+                                   then pure (actual == NS builtinNS (UN (Basic "Equal")))
+                                   else isEqualTy eqName
+                   True <- pure supported
                        | False => pure Nothing
-                   case reverse (map snd args) of
-                        (rhs_c :: lhs_c :: _) =>
-                          do lhsTm <- quote defs env !(evalClosure defs lhs_c)
-                             rhsTm <- quote defs env !(evalClosure defs rhs_c)
-                             pure (Just (lhsTm, rhsTm))
+                   let args = reverse (map snd args)
+                   case args of
+                        rhsVal :: lhsVal :: rest =>
+                          do valid <- if checked then sameEndpointType rest else pure True
+                             if valid
+                                then do lhs <- quote defs env !(evalClosure defs lhsVal)
+                                        rhs <- quote defs env !(evalClosure defs rhsVal)
+                                        pure (Just (lhs, rhs))
+                                else pure Nothing
                         _ => pure Nothing
               _ => pure Nothing
+  where
+    sameEndpointType : List (Closure vars) -> Core Bool
+    sameEndpointType [rhsTy, lhsTy] = do
+      leftType <- quote defs env !(evalClosure defs lhsTy)
+      rightType <- quote defs env !(evalClosure defs rhsTy)
+      pure (eqTerm leftType rightType)
+    sameEndpointType _ = pure False
 
 -- Totality can be computed while a referenced declaration or hole is
 -- unresolved. A rule must have evidence available when it enters conversion.
@@ -89,8 +105,8 @@ proofIsDefined defs name = check empty [name]
 ||| conversion checking (via `applyTransforms` in the Convert fallback).
 export
 processRewriteRule : {auto c : Ref Ctxt Defs} ->
-                     FC -> Name -> Core ()
-processRewriteRule fc lemmaName
+                     FC -> Bool -> Name -> Core ()
+processRewriteRule fc checked lemmaName
     = do defs <- get Ctxt
          ns <- lookupCtxtName lemmaName (gamma defs)
          case ns of
@@ -109,11 +125,17 @@ processRewriteRule fc lemmaName
                    IsCovering <- isCovering <$> getTotality fc fullName
                      | _ => failure
                    let (_ ** (env, body)) = peelPis [] (type gdef)
-                   Just (lhsTm, rhsTm) <- extractEqSides defs env body
+                   Just (lhsTm, rhsTm) <- extractEqSides checked defs env body
                        | Nothing => throw (GenericMsg fc $
                            "Type of " ++ show lemmaName ++
-                           " is not an equality: expected (a = b) or " ++
-                           "Pi .. -> ... -> a = b")
-                   addTransform fc (MkTransform fullName env lhsTm rhsTm)
+                           (if checked then " must end in a homogeneous equality"
+                                       else " is not an equality: expected (a = b) or Pi .. -> ... -> a = b"))
+                   let rule = MkTransform checked fullName env lhsTm rhsTm
+                   checkTransformRegistration fc rule
+                   addTransform fc rule
+                   addHash (the Int (if checked then 1 else 0))
+                   addHashWithNames fullName
+                   addHashWithNames lhsTm
+                   addHashWithNames rhsTm
                    log "rewrite.rule" 3 $
                        "Added rewrite rule from " ++ show fullName

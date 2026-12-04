@@ -2,10 +2,110 @@ module Core.Transform
 
 import Core.Context
 import Core.Env
+import Core.RewriteCheck
+
+import Data.List
 
 import Libraries.Data.NameMap
 
 %default total
+
+ruleError : FC -> Name -> String -> Core a
+ruleError fc name reason =
+  throw (GenericMsg fc ("Checked rewrite " ++ show name ++ ": " ++ reason))
+
+isChecked : Transform -> Bool
+isChecked (MkTransform checked _ _ _ _) = checked
+
+covering
+convertRule : {auto c : Ref Ctxt Defs} ->
+              FC -> Name -> Term vars -> Term vars -> Core AlgebraicRule
+convertRule fc name lhs rhs = do
+  Just left <- pure (algebraicTerm !(toFullNames lhs))
+    | Nothing => ruleError fc name "expected a first-order left-hand side"
+  Just right <- pure (algebraicTerm !(toFullNames rhs))
+    | Nothing => ruleError fc name "expected a first-order right-hand side"
+  let rule = MkAlgebraicRule name left right
+  case checkRule rule of
+    Nothing => pure rule
+    Just reason => ruleError fc name reason
+
+covering
+ordinaryRules : {auto c : Ref Ctxt Defs} ->
+                FC -> List Name -> List Name -> Core (List Name, List AlgebraicRule)
+ordinaryRules fc seen [] = pure (seen, [])
+ordinaryRules fc seen (name :: rest) =
+  if name `elem` seen then ordinaryRules fc seen rest else do
+    defs <- get Ctxt
+    Just def <- lookupCtxtExact name (gamma defs)
+      | Nothing => ruleError fc name "ordinary definition unavailable for checking"
+    rules <- case definition def of
+      DCon {} => pure []
+      TCon {} => pure []
+      ExternDef {} => pure []
+      ForeignDef {} => pure []
+      PMDef _ _ _ _ (first :: others) =>
+        traverse (\(_ ** (_, lhs, rhs)) => convertRule fc name lhs rhs) (first :: others)
+      _ => ruleError fc name "ordinary reduction is outside the checked fragment"
+    let referenced = concatMap (\rule => symbols rule.left ++ symbols rule.right) rules
+    (heads, later) <- ordinaryRules fc (name :: seen) (referenced ++ rest)
+    pure (heads, rules ++ later)
+
+covering
+convertCheckedRule : {auto c : Ref Ctxt Defs} -> FC -> Transform -> Core AlgebraicRule
+convertCheckedRule fc (MkTransform {vars} _ name _ lhs rhs) = do
+  fullName <- toFullNames name
+  let App {} = lhs
+      | _ => ruleError fc fullName "expected a function application on the left"
+  let Ref _ Func _ = getFn lhs
+      | _ => ruleError fc fullName "expected a named function on the left"
+  rule <- convertRule fc fullName lhs rhs
+  if matchesAllArguments (length vars) rule.left
+     then pure rule
+     else ruleError fc fullName "every lemma argument must be matched on the left"
+
+covering
+validateRules : {auto c : Ref Ctxt Defs} -> FC -> List Transform -> Core ()
+validateRules fc transforms =
+  case filter isChecked transforms of
+    [] => pure ()
+    checked => do
+      rules <- traverse (convertCheckedRule fc) checked
+      let referenced = concatMap (\rule => symbols rule.left ++ symbols rule.right) rules
+      (heads, ordinary) <- ordinaryRules fc [] referenced
+      traverse_ (checkUnchecked heads) (filter (not . isChecked) transforms)
+      case firstUnjoined (rules ++ ordinary) of
+        Nothing => pure ()
+        Just (outer, inner) =>
+          ruleError fc outer ("cannot join overlap with " ++ show inner)
+  where
+    checkUnchecked : List Name -> Transform -> Core ()
+    checkUnchecked heads transform =
+      case getFnName transform of
+        Nothing => pure ()
+        Just head => when (!(toFullNames head) `elem` heads) $
+          ruleError fc !(toFullNames head) "unchecked transform on a checked symbol"
+
+covering
+activeTransforms : {auto c : Ref Ctxt Defs} -> Core (List Transform)
+activeTransforms = do
+  resolveTransforms
+  defs <- get Ctxt
+  pure (concat (values (transforms defs)))
+
+export
+covering
+checkTransformRegistration : {auto c : Ref Ctxt Defs} -> FC -> Transform -> Core ()
+checkTransformRegistration fc rule = validateRules fc (rule :: !activeTransforms)
+
+export
+covering
+checkImportedTransforms : {auto c : Ref Ctxt Defs} -> FC -> Core ()
+checkImportedTransforms fc = do
+  defs <- get Ctxt
+  when (any (isChecked . snd) (pendingTransforms defs) ||
+        any (any isChecked) (values (transforms defs))) $
+    validateRules fc !activeTransforms
 
 unload : List (FC, Term vars) -> Term vars -> Term vars
 unload [] fn = fn
@@ -90,7 +190,7 @@ tryReplace ms (TTickApp fc fn a) = TTickApp fc <$> tryReplace ms fn <*> tryRepla
 
 covering
 tryApply : Transform -> Term vs -> Maybe (Term vs)
-tryApply trans@(MkTransform {vars} n _ lhs rhs) tm
+tryApply trans@(MkTransform {vars} _ n _ lhs rhs) tm
    = case match None lhs tm of
           Just ms => tryReplace ms rhs
           Nothing =>
@@ -103,7 +203,7 @@ tryApply trans@(MkTransform {vars} n _ lhs rhs) tm
 covering
 apply : List Transform -> Term vars -> Maybe (Name, Term vars)
 apply [] tm = Nothing
-apply (t@(MkTransform name _ _ _) :: ts) tm =
+apply (t@(MkTransform _ name _ _ _) :: ts) tm =
   case tryApply t tm of
     Nothing => apply ts tm
     Just result => Just (name, result)

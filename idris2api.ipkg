@@ -95,6 +95,7 @@ modules =
     Core.Termination.References,
     Core.Termination,
     Core.Transform,
+    Core.RewriteCheck,
     Core.TT,
     Core.TT.Binder,
     Core.TT.Primitive,

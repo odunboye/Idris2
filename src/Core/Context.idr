@@ -374,6 +374,7 @@ newDef fc n rig vars ty vis def
 public export
 data Transform : Type where
      MkTransform : {vars : _} ->
+                   Bool -> -- checked definitional rewrite
                    Name -> -- name for identifying the rule
                    Env Term vars -> Term vars -> Term vars -> Transform
 
@@ -393,7 +394,7 @@ Show BuiltinType where
 
 export
 getFnName : Transform -> Maybe Name
-getFnName (MkTransform _ _ app _)
+getFnName (MkTransform _ _ _ app _)
     = case getFn app of
            Ref _ _ fn => Just fn
            _ => Nothing
@@ -1046,12 +1047,12 @@ HasNames GlobalDef where
 
 export
 HasNames Transform where
-  full gam (MkTransform n env lhs rhs)
-      = pure $ MkTransform !(full gam n) !(full gam env)
+  full gam (MkTransform checked n env lhs rhs)
+      = pure $ MkTransform checked !(full gam n) !(full gam env)
                            !(full gam lhs) !(full gam rhs)
 
-  resolved gam (MkTransform n env lhs rhs)
-      = pure $ MkTransform !(resolved gam n) !(resolved gam env)
+  resolved gam (MkTransform checked n env lhs rhs)
+      = pure $ MkTransform checked !(resolved gam n) !(resolved gam env)
                            !(resolved gam lhs) !(resolved gam rhs)
 
 -- Return all the currently defined names

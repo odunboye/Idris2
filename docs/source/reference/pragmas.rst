@@ -366,6 +366,57 @@ The ``%start`` pragma is not implemented.
 
 This pragma is no longer used by the compiler.
 
+.. _definitional-rewrite-rules:
+
+Definitional rewrite rules
+==========================
+
+``%rewrite "lemmaName"`` registers the left-to-right direction of a proved
+equality for type conversion. Define the total lemma before registering it.
+Its left-hand side must be a function application. Registration may make an
+explicit ``rewrite ... in`` unnecessary when a type contains a matching
+expression. Conversion tries ordinary comparison first. Registered rules can
+be imported through compiled interfaces. Rebuild packages after upgrading to
+a compiler with a different compiled interface format.
+
+``%rewrite_checked "lemmaName"`` additionally checks a conservative
+first-order fragment. A checked lemma must be total and equate terms of
+the same type.
+The left-hand side is a function application. Its variables must each occur
+once. Every lemma argument must be matched by the left, including any
+implicit or erased argument. The checker supports named symbols, applications, literals, and variables.
+Terms containing binders or applications headed by variables are outside
+this fragment.
+
+.. code-block:: idris
+
+   import Data.Nat
+   import Data.Vect
+   import Syntax.PreorderReasoning
+
+   %rewrite_checked "plusZeroRightNeutral"
+
+   coerceLength : Vect (n + 0) Nat -> Vect n Nat
+   coerceLength xs = xs
+
+For an imported lemma, its proof dependencies must be available when the
+rule is registered. The additional import in the example makes the
+equational reasoning definitions used by the lemma available.
+
+For checked rules, each step must decrease under lexicographic path ordering.
+The checker includes ordinary equations for transitively referenced
+functions when those equations fit the same fragment. It checks overlaps at
+the root and at subterms by reducing both branches to a common term. The
+compiler rejects rules when it cannot verify the decrease or join an
+overlap. It checks the combined rules when importing compiled modules.
+An unchecked transform on a function in the checked signature is rejected.
+
+The guarantee concerns this first-order system of equations. For rules
+outside the fragment, an explicit ``rewrite ... in`` uses the equality as a
+proof at the point of use. Conversion also limits rewrite applications
+across its comparisons and reports an error if that budget is exhausted.
+
+
 Internal
 ========
 
@@ -381,12 +432,7 @@ Specify the `Equal` type and rewrite function used by rewrite statements.
 
    %rewrite Equal rewrite__impl
 
-In the quoted form, ``%rewrite "lemmaName"`` registers a lemma for use in
-definitional equality. Define the lemma before registering it. Its proof must
-be total and its result must be an equality whose left-hand side is a function
-application. The compiler reports an error if conversion exhausts its rewrite
-budget. Rebuild packages compiled with an older version to apply these checks
-to their rewrite rules.
+See :ref:`definitional-rewrite-rules` for the quoted form.
 
 
 ``%pair``

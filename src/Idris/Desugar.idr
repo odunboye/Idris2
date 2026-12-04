@@ -1397,8 +1397,8 @@ mutual
       = withExtendedNS ns $ do
            ds <- traverse (desugarDecl ps) decls
            pure [INamespace n.fc ns (concat ds)]
-  desugarDecl ps rr@(MkWithData _ $ PRewriteRule n)
-      = pure [IPragma rr.fc [] (\_, _ => processRewriteRule rr.fc (UN $ Basic n))]
+  desugarDecl ps rr@(MkWithData _ $ PRewriteRule checked n)
+      = pure [IPragma rr.fc [] (\_, _ => processRewriteRule rr.fc checked (UN $ Basic n))]
   desugarDecl ps ts@(MkWithData _ $ PTransform n lhs rhs)
       = do (bound, blhs) <- bindNames False !(desugar LHS ps lhs)
            rhs' <- desugar AnyExpr (bound ++ ps) rhs

@@ -1665,10 +1665,11 @@ parameters {auto fname : OriginDesc} {auto indents : IndentInfo}
 
   rewriteRuleDecl : Rule PDeclNoFC
   rewriteRuleDecl
-      = do decoratedPragma fname "rewrite"
+      = do checked <- (True <$ decoratedPragma fname "rewrite_checked")
+                     <|> (False <$ decoratedPragma fname "rewrite")
            commit
            n <- simpleStr
-           pure (PRewriteRule n)
+           pure (PRewriteRule checked n)
 
   transformDecl : Rule PDeclNoFC
   transformDecl

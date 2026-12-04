@@ -19,4 +19,29 @@ check_rejection Unproved.idr "requires a defined, total equality lemma" &&
     check_rejection Incomplete.idr "requires a defined, total equality lemma" &&
     check_rejection Partial.idr "requires a defined, total equality lemma" &&
     check_rejection Cyclic.idr "Definitional rewrite budget exhausted during type conversion" &&
-    check Rollback.idr
+    check Rollback.idr || exit 1
+
+# Build each rule provider on its own before checking the combined imports.
+idris2_no_clean --check RuleA.idr || exit 1
+idris2_no_clean --check RuleB.idr || exit 1
+idris2 --check Clash.idr
+idris2 --check ClashReverse.idr
+idris2 --check Good.idr
+idris2 --check DoubleRise.idr
+idris2 --check Increases.idr
+idris2 --check UnmatchedPremise.idr
+idris2_no_clean --check CheckedNat.idr || exit 1
+idris2 --check UncheckedMix.idr
+idris2_no_clean --check Join.idr || exit 1
+
+# A rejected interactive import must leave the existing rules usable.
+printf ':module RuleA\n:module RuleB\n:module Good\n:q\n' |
+    idris2_no_clean > build/repl.log 2>&1 || exit 1
+if grep -Fq "Imported module RuleA" build/repl.log &&
+   grep -Fq "Error loading module RuleB: Checked rewrite" build/repl.log &&
+   grep -Fq "Imported module Good" build/repl.log; then
+    echo "Rejected interactive import rolled back"
+else
+    cat build/repl.log
+    exit 1
+fi

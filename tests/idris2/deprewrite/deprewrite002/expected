@@ -3,3 +3,60 @@ Rejected Incomplete.idr
 Rejected Partial.idr
 Rejected Cyclic.idr
 1/1: Building Rollback (Rollback.idr)
+1/2: Building Steps (Steps.idr)
+2/2: Building RuleA (RuleA.idr)
+2/2: Building RuleB (RuleB.idr)
+4/4: Building Clash (Clash.idr)
+Error: Checked rewrite RuleB.dropFall: cannot join overlap with RuleA.dropRise
+
+Clash:1:1--3:13
+ 1 | module Clash
+ 2 | import RuleA
+ 3 | import RuleB
+
+4/4: Building ClashReverse (ClashReverse.idr)
+Error: Checked rewrite RuleA.dropRise: cannot join overlap with RuleB.dropFall
+
+ClashReverse:1:1--3:13
+ 1 | module ClashReverse
+ 2 | import RuleB
+ 3 | import RuleA
+
+2/2: Building Good (Good.idr)
+1/1: Building DoubleRise (DoubleRise.idr)
+2/2: Building Increases (Increases.idr)
+Error: Checked rewrite Increases.grow: the right-hand side does not strictly decrease
+
+Increases:7:1--7:24
+ 3 |
+ 4 | grow : (n : Nat) -> rise n = rise (rise n)
+ 5 | grow n = sym (riseId (rise n))
+ 6 |
+ 7 | %rewrite_checked "grow"
+     ^^^^^^^^^^^^^^^^^^^^^^^
+
+2/2: Building UnmatchedPremise (UnmatchedPremise.idr)
+Error: Checked rewrite UnmatchedPremise.requiresPremise: every lemma argument must be matched on the left
+
+UnmatchedPremise:7:1--7:35
+ 3 |
+ 4 | requiresPremise : (n : Nat) -> Void -> rise n = n
+ 5 | requiresPremise n premise = void premise
+ 6 |
+ 7 | %rewrite_checked "requiresPremise"
+     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+1/1: Building CheckedNat (CheckedNat.idr)
+2/2: Building UncheckedMix (UncheckedMix.idr)
+Error: Checked rewrite Steps.rise: unchecked transform on a checked symbol
+
+UncheckedMix:8:1--8:16
+ 4 | grow : (n : Nat) -> rise n = rise (rise n)
+ 5 | grow n = sym (riseId (rise n))
+ 6 |
+ 7 | %rewrite_checked "riseId"
+ 8 | %rewrite "grow"
+     ^^^^^^^^^^^^^^^
+
+2/2: Building Join (Join.idr)
+Rejected interactive import rolled back
