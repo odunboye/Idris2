@@ -474,9 +474,10 @@ modTime fname
 export
 hashFileWith : Maybe String -> String -> Core (Maybe String)
 hashFileWith Nothing _ = pure Nothing
+-- Let the shell open the file, so paths with spaces are never passed
+-- through a second round of argument parsing by the hash executable.
 hashFileWith (Just sha256sum) fileName
-  = do let path = if "-" `isPrefixOf` fileName then "./" ++ fileName else fileName
-       Right fileHandle <- coreLift $ popen (sha256sum ++ " " ++ escapeArg path) Read
+  = do Right fileHandle <- coreLift $ popen (sha256sum ++ " < " ++ escapeArg fileName) Read
          | Left _ => pure Nothing
        line <- coreLift $ fGetLine fileHandle
        status <- coreLift $ pclose fileHandle
