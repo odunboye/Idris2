@@ -19,8 +19,16 @@ int main(void) {
     __int128 A = a, B = b, absB = B < 0 ? -B : B;
     __int128 refm = ((A % B) + absB) % absB;
     __int128 refd = (A - refm) / B;
-    int64_t bm = idris2_vp_to_Int64(idris2_mod_Int64(idris2_mkInt64(a), idris2_mkInt64(b)));
-    int64_t bd = idris2_vp_to_Int64(idris2_div_Int64(idris2_mkInt64(a), idris2_mkInt64(b)));
+    Value *boxed_a = idris2_mkInt64(a);
+    Value *boxed_b = idris2_mkInt64(b);
+    Value *boxed_mod = idris2_mod_Int64(boxed_a, boxed_b);
+    Value *boxed_div = idris2_div_Int64(boxed_a, boxed_b);
+    int64_t bm = idris2_vp_to_Int64(boxed_mod);
+    int64_t bd = idris2_vp_to_Int64(boxed_div);
+    idris2_removeReference(boxed_mod);
+    idris2_removeReference(boxed_div);
+    idris2_removeReference(boxed_a);
+    idris2_removeReference(boxed_b);
     int64_t sm = idris2_scalar_mod_i64(a, b), sd = idris2_scalar_div_i64(a, b);
     n++;
     if (bm != refm || bd != refd || sm != refm || sd != refd) {
