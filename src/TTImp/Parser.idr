@@ -438,7 +438,7 @@ mutual
 
   field : OriginDesc -> IndentInfo -> Rule IFieldUpdate
   field fname indents
-      = do path <- sepBy1 (symbol "->") unqualifiedName
+      = do path <- sepBy1 (symbol "->") userName
            upd <- (do symbol "="; pure ISetField)
                       <|>
                   (do symbol "$="; pure ISetFieldApp)

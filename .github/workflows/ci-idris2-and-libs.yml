@@ -10,11 +10,19 @@ on:
     paths-ignore:
       - 'docs/**'
       - 'icons/**'
+      - 'lint/**'
+      - 'benchmarks/**'
       - 'Release/**'
       - '**.md'
+      - '.editorconfig'
+      - '.gitattributes'
+      - '.gitignore'
+      - '.readthedocs.yaml'
+      - 'CITATION.cff'
       - 'CONTRIBUTORS'
       - 'LICENSE'
       - 'CHANGELOG.md'
+      - '.github/linters/**'
       - '.github/workflows/ci-bootstrap.yml'
       - '.github/workflows/ci-lint.yml'
       - '.github/workflows/ci-sphinx.yml'
@@ -25,10 +33,19 @@ on:
     paths-ignore:
       - 'docs/**'
       - 'icons/**'
+      - 'lint/**'
+      - 'benchmarks/**'
       - 'Release/**'
       - '**.md'
+      - '.editorconfig'
+      - '.gitattributes'
+      - '.gitignore'
+      - '.readthedocs.yaml'
+      - 'CITATION.cff'
       - 'CONTRIBUTORS'
       - 'LICENSE'
+      - 'CHANGELOG.md'
+      - '.github/linters/**'
       - '.github/workflows/ci-bootstrap.yml'
       - '.github/workflows/ci-lint.yml'
       - '.github/workflows/ci-sphinx.yml'
@@ -511,8 +528,11 @@ jobs:
       - name: Test API 002
         run: cd tests/idris2/api/api002 && ./run "$HOME/.idris2/bin/idris2"
         shell: bash
-      - name: Test definitional rewrite budget
+      - name: Test API 003
         run: cd tests/idris2/api/api003 && ./run "$HOME/.idris2/bin/idris2"
+        shell: bash
+      - name: Test definitional rewrite budget
+        run: cd tests/idris2/api/api004 && ./run "$HOME/.idris2/bin/idris2"
         shell: bash
 
   ######################################################################

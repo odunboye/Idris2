@@ -14,13 +14,13 @@ import Idris.Syntax
 import Libraries.Data.DList
 import Data.SortedSet
 import Data.SortedMap
+import Data.String
 import Data.Vect
 import Data.List
 
 import System
 import System.File
 
-import Data.String
 import Idris.Env
 
 import Protocol.Hex
@@ -896,7 +896,7 @@ mutual
                     case (if isNothing lazy then borrowedFoldCall env n args else Nothing) of
                         Just call => pure call
                         Nothing => do
-                            let call = "\{cName n}(\{showSep ", " (avarsToC env args)})"
+                            let call = "\{cName n}(\{joinBy ", " (avarsToC env args)})"
                             pure $ if isNothing lazy && lookup n env.directReturns == Just nargs
                                       then call else "idris2_trampoline(\{call})"
 
@@ -1025,7 +1025,7 @@ mutual
         let lengths = "append_lengths_" ++ suffix
         let count = show (length args)
         let result = "append_result_" ++ suffix
-        emit fc "Value *\{parts}[\{count}] = {\{showSep ", " (map varName args)}};"
+        emit fc "Value *\{parts}[\{count}] = {\{joinBy ", " (map varName args)}};"
         emit fc "size_t \{lengths}[\{count}];"
         emit fc "Value *\{result} = idris2_appendStrings(\{count}, \{parts}, \{lengths});"
         let release = difference (intersection env.owned (fromList args)) env.immortalLocals
@@ -1042,7 +1042,7 @@ mutual
         let second = "schema_second_" ++ suffix
         let result = "schema_result_" ++ suffix
         let scalars = map (\v => "idris2_vp_to_Bits64(\{varName v})") captures
-        let call = "__idris2_refc_scalar_\{cName worker}(\{showSep ", " (scalars ++ [first, second])})"
+        let call = "__idris2_refc_scalar_\{cName worker}(\{joinBy ", " (scalars ++ [first, second])})"
         emit fc "void *\{rawBuffer} = ((Value_Buffer *)\{varName buffer})->buffer;"
         emit fc "int64_t \{rawOffset} = idris2_vp_to_Int64(\{varName offset});"
         emit fc "Value *\{result};"
@@ -1102,7 +1102,7 @@ mutual
                              difference (fromList args) transferred
                        let cargs = externalArgsToC env.owned consuming 0 args
                        let result = "extPrim_" ++ !(getNextCounter)
-                       emit fc $ "Value *" ++ result ++ " = idris2_\{callName}(" ++ showSep ", " cargs ++ ");"
+                       emit fc $ "Value *" ++ result ++ " = idris2_\{callName}(" ++ joinBy ", " cargs ++ ");"
                        removeVars (map varName $ Prelude.toList shouldDrop)
                        pure result
                    else unknownPrim
@@ -1583,7 +1583,7 @@ emitOneCallback key args ret hasWorld = do
     let retCType  = if isVoidRet then "void" else cTypeOfCFType ret
     let indexedArgs = zipWith MkPair [0 .. length args `minus` 1] args
     let n = length args
-    let fpArgsStr = if null args then "void" else showSep ", " (map cTypeOfCFType args)
+    let fpArgsStr = if null args then "void" else joinBy ", " (map cTypeOfCFType args)
 
     emit EmptyFC "#if IDRIS2_HAS_FFI"
 
@@ -1623,7 +1623,7 @@ emitOneCallback key args ret hasWorld = do
     -- (2) Static libffi CIF for this signature (initialised once, then reused).
     let ffiArgtypes = map ffiType args
     emit EmptyFC $ "static ffi_type *" ++ argtypesV ++ "[] = {"
-                ++ showSep ", " ffiArgtypes ++ ", NULL};"
+                ++ joinBy ", " ffiArgtypes ++ ", NULL};"
     emit EmptyFC $ "static ffi_cif " ++ cifV ++ ";"
     emit EmptyFC $ "static void " ++ prepareFn ++ "(void) {"
     emit EmptyFC $ "  IDRIS2_REFC_VERIFY(ffi_prep_cif(&" ++ cifV ++ ", FFI_DEFAULT_ABI, "
@@ -1744,7 +1744,7 @@ emitCallbackCode = do
             -- can call it without an implicit declaration.
             let isVoidRet = case ret of { CFUnit => True; CFWorld => True; _ => False }
             let retCType  = if isVoidRet then "void" else cTypeOfCFType ret
-            let fpArgsStr = if null args then "void" else showSep ", " (map cTypeOfCFType args)
+            let fpArgsStr = if null args then "void" else joinBy ", " (map cTypeOfCFType args)
             let makerFn   = "idris2_make_cb_" ++ key
             let fwdDecl = "static " ++ retCType ++ " (*" ++ makerFn ++ "(idris2_callback_scope *, Value *))(" ++ fpArgsStr ++ ");\n"
             update FunctionDefinitions (fwdDecl ::)
@@ -2029,7 +2029,7 @@ scalarPlan comparisons workers self params ty env (AAppName _ Nothing name args)
                 else Nothing) (zip params args)
         let worker = "__idris2_refc_scalar_" ++ cName self
         Just $ MkScalarPlan (Number ty) $ \dest => case dest of
-            Just target => ["\{target} = \{worker}(\{showSep ", " (map (\(_, _, v) => v) values)});"]
+            Just target => ["\{target} = \{worker}(\{joinBy ", " (map (\(_, _, v) => v) values)});"]
             Nothing =>
                 map (\(i, ct, v) => "\{ct} next_\{show i} = \{v};") values ++
                 map (\(i, _, _) => "\{varName (ALocal i)} = next_\{show i};") values ++ ["continue;"]
@@ -2039,7 +2039,7 @@ scalarPlan comparisons workers self params ty env (AAppName _ Nothing name args)
                 if arity /= length args then Nothing else do
                     values <- traverse (scalarOperand env operand) args
                     Just (scalarValue (Number operand)
-                        ("__idris2_refc_scalar_" ++ cName name ++ "(" ++ showSep ", " values ++ ")"))
+                        ("__idris2_refc_scalar_" ++ cName name ++ "(" ++ joinBy ", " values ++ ")"))
             comparison = case args of
                 [x, y] => do
                     (operand, symbol) <- lookup name comparisons
@@ -2063,7 +2063,7 @@ scalarPlan _ workers _ _ _
     if lookup worker workers /= Just (Bits64Type, length captures + 2) then Nothing else
         Just $ MkScalarPlan (Number Bits64Type) $ \dest =>
             let output = maybe ("return " ++) (\out => ((out ++ " = ") ++)) dest
-                call = "__idris2_refc_scalar_\{cName worker}(\{showSep ", " (scalars ++ ["first", "second"])})" in
+                call = "__idris2_refc_scalar_\{cName worker}(\{joinBy ", " (scalars ++ ["first", "second"])})" in
             ["if (idris2_fixedBufferFits(\{bytes}, \{start}, 16)) {",
              "    uint64_t first = idris2_getDenseBits64(\{bytes}, \{start});",
              "    uint64_t second = idris2_getDenseBits64(\{bytes}, \{start} + 8);",
@@ -2419,7 +2419,7 @@ createCFunctions {internalWorker} scalarPlans schemaPlans scalarWorkers comparis
     let fn = linkage ++ "Value *\{cName fullName}"
             ++ (if nargs == 0 then "(void)"
                else if nargs > MaxExtractFunArgs then "(Value *var_arglist[\{show nargs}])"
-               else ("\n(\n" ++ (showSep "\n" $ addCommaToList (map (\i =>  "  Value * var_" ++ (show i)) args))) ++ "\n)")
+               else ("\n(\n" ++ (joinBy "\n" $ addCommaToList (map (\i =>  "  Value * var_" ++ (show i)) args))) ++ "\n)")
     update FunctionDefinitions $ \otherDefs => (fn ++ ";\n") :: otherDefs
 
     let scalar = selectScalarPlan args (lookup fullName scalarPlans) (lookup fullName schemaPlans)
@@ -2438,7 +2438,7 @@ createCFunctions {internalWorker} scalarPlans schemaPlans scalarWorkers comparis
             let worker = "__idris2_refc_scalar_" ++ cName fullName
             let nativeArgs = map (\(i, rep) => fromMaybe ct (scalarType rep) ++ " " ++ varName (ALocal i)) (zip args reps)
             let unboxedArgs = map (\i => "scalar_" ++ show i) args
-            let signature = "static \{ct} \{worker}(\{showSep ", " nativeArgs})"
+            let signature = "static \{ct} \{worker}(\{joinBy ", " nativeArgs})"
             update FunctionDefinitions $ \decls => (signature ++ ";") :: decls
             emit EmptyFC (signature ++ " {")
             emit EmptyFC "    for (;;) {"
@@ -2463,7 +2463,7 @@ createCFunctions {internalWorker} scalarPlans schemaPlans scalarWorkers comparis
                 (zipWith (\(i, tmp), rep => (i, tmp, rep)) (zip args unboxedArgs) reps)
             let (borrowed, owned) = partition (\(_, rep) => rep == BorrowedBuffer) (zip args reps)
             removeVars (map (varName . ALocal . fst) owned)
-            emit EmptyFC "\{ct} result = \{worker}(\{showSep ", " unboxedArgs});"
+            emit EmptyFC "\{ct} result = \{worker}(\{joinBy ", " unboxedArgs});"
             -- The boxed owner keeps each raw buffer alive across all polls.
             removeVars (map (varName . ALocal . fst) borrowed)
             emit EmptyFC "return (Value*)idris2_mk\{cPrimType ty}(result);"
@@ -2513,7 +2513,7 @@ createCFunctions {internalWorker} scalarPlans schemaPlans scalarWorkers comparis
                 Just (list, lines) => do
                     let worker = "__idris2_refc_builder_" ++ cName fullName
                     let native = map (\i => (if i == list then "Value *" else "uint64_t ") ++ varName (ALocal i)) args
-                    emit EmptyFC "static Value *\{worker}(\{showSep ", " native}) {"
+                    emit EmptyFC "static Value *\{worker}(\{joinBy ", " native}) {"
                     emit EmptyFC "    for (;;) {"
                     emit EmptyFC "        idris2_safepoint_poll();"
                     traverse_ (emit EmptyFC . ("        " ++)) lines
@@ -2526,7 +2526,7 @@ createCFunctions {internalWorker} scalarPlans schemaPlans scalarWorkers comparis
                     traverse_ (\i => emit EmptyFC "uint64_t scalar_\{show i} = idris2_vp_to_Bits64(\{varName (ALocal i)});") words
                     removeVars (map (varName . ALocal) words)
                     let call = map (\i => if i == list then varName (ALocal i) else "scalar_" ++ show i) args
-                    emit EmptyFC "return \{worker}(\{showSep ", " call});"
+                    emit EmptyFC "return \{worker}(\{joinBy ", " call});"
                     decreaseIndentation
                     emit EmptyFC "}\n"
                 Nothing => emitBoxedFunction fullName fn args anf
@@ -2627,7 +2627,7 @@ createCFunctions scalarPlans schemaPlans scalarWorkers comparisons producers con
                       [h] => when (isSuffixOf ".h" h) $ update HeaderFiles $ insert h
                       _ => pure ()
              else emit EmptyFC $ additionalFFIStub fctName fargs ret
-          let fnDef = "Value *" ++ (cName n) ++ "(" ++ showSep ", " (replicate (length fargs) "Value *") ++ ");"
+          let fnDef = "Value *" ++ (cName n) ++ "(" ++ joinBy ", " (replicate (length fargs) "Value *") ++ ");"
           update FunctionDefinitions $ \otherDefs => (fnDef ++ "\n") :: otherDefs
           typeVarNameArgList <- createFFIArgList fargs
 
@@ -2640,7 +2640,7 @@ createCFunctions scalarPlans schemaPlans scalarWorkers comparisons producers con
               scopedArgs = if lang == "RefC" then [] else mapMaybe callbackArg typeVarNameArgList
           for_ scopedArgs $ \(var, args, result, hw) => do
             let resultType = if callbackVoid result then "void" else cTypeOfCFType result
-            let argTypes = if null args then "void" else showSep ", " (map cTypeOfCFType args)
+            let argTypes = if null args then "void" else joinBy ", " (map cTypeOfCFType args)
             emit EmptyFC $ "idris2_callback_scope scope_" ++ var ++ " = {0};"
             emit EmptyFC $ resultType ++ " (*callback_" ++ var ++ ")(" ++ argTypes ++ ") = " ++
                 "idris2_make_cb_" ++ cbKey args result hw ++ "(&scope_" ++ var ++ ", " ++ var ++ ");"
@@ -2655,7 +2655,7 @@ createCFunctions scalarPlans schemaPlans scalarWorkers comparisons producers con
           let callArguments = case ret of
                 CFIORes _ => discardLastArgument typeVarNameArgList
                 _ => typeVarNameArgList
-          let call = cName fctName ++ "(" ++ showSep ", " (map foreignArg callArguments) ++ ")"
+          let call = cName fctName ++ "(" ++ joinBy ", " (map foreignArg callArguments) ++ ")"
           let removeVarsArgList = removeVars ((\(_, var, _) => var) <$> typeVarNameArgList)
           let emitVoid : Core ()
               emitVoid = do
@@ -2698,7 +2698,7 @@ createCFunctions scalarPlans schemaPlans scalarWorkers comparisons producers con
             "A stub will be emitted that prints an error and calls exit(1) at runtime. " ++
             "Add a %foreign \"C:your_func\" or \"RefC:your_func\" annotation to fix this."
           emit EmptyFC $ additionalFFIHelper n fargs ret
-          let fnDef = "Value *" ++ (cName n) ++ "(" ++ showSep ", " (replicate (length fargs) "Value *") ++ ");"
+          let fnDef = "Value *" ++ (cName n) ++ "(" ++ joinBy ", " (replicate (length fargs) "Value *") ++ ");"
           update FunctionDefinitions $ \otherDefs => (fnDef ++ "\n") :: otherDefs
           typeVarNameArgList <- createFFIArgList fargs
           emitFDef n typeVarNameArgList
@@ -2706,7 +2706,7 @@ createCFunctions scalarPlans schemaPlans scalarWorkers comparisons producers con
           increaseIndentation
           emit EmptyFC "idris2_safepoint_poll();"
           emit EmptyFC $ cName n ++ "_refc_unimplemented(" ++
-                         showSep ", " (map (\(_, vn, vt) => extractValue CLangC vt vn)
+                         joinBy ", " (map (\(_, vn, vt) => extractValue CLangC vt vn)
                                            (discardLastArgument typeVarNameArgList)) ++ ");"
           emit EmptyFC "return NULL;"
           decreaseIndentation

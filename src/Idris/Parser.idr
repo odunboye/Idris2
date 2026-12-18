@@ -974,7 +974,7 @@ mutual
 
   field : Bool -> OriginDesc -> IndentInfo -> Rule PFieldUpdate
   field kw fname indents
-      = do path <- map fieldName <$> [| decorate fname Function name :: many recFieldCompat |]
+      = do path <- map (UN . Basic . fieldName) <$> [| decorate fname Function name :: many recFieldCompat |]
            upd <- (ifThenElse kw (decoratedSymbol fname "=") (decoratedSymbol fname ":=") $> PSetField)
                       <|>
                   (decoratedSymbol fname "$=" $> PSetFieldApp)
@@ -2301,7 +2301,7 @@ mutual
   Show CmdArg where
     show NoArg = ""
     show OnOffArg = "(on|off)"
-    show (Args args) = showSep " " (map show args)
+    show (Args args) = joinBy " " (map show args)
     show arg = "<" ++ showCmdArg arg ++ ">"
 
 public export

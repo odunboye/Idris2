@@ -1,3 +1,12 @@
-Cycle exhausted the conversion budget
-Growth exhausted the conversion budget
-Codegen transforms did not affect conversion
+[] [] = 0
+[] [a] = 1
+[a] [] = 1
+[] [λx] = 2
+[λx] [] = 2
+[aλb] [aλb] = 0
+[aλb] [ab] = 1
+[ab] [aλb] = 1
+[a] [b] = 1
+[1] [2] = 1
+[a] [1] = 2
+[!] [?] = 2

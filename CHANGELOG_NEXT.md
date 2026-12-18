@@ -38,6 +38,11 @@ should target this file (`CHANGELOG_NEXT`).
     and
     light & dark modes.
 
+* Better docs for `Data.List`
+  * Some doc comments were missing example cases, and some example cases were
+    missing an evaluation annotation. The doc comment for `insertAt` had the
+    order of the arguments wrong.
+
 ### Compiler changes
 
 * Fixed ill-typed program where a typed lambda would not have its type checked #3771
@@ -111,6 +116,12 @@ should target this file (`CHANGELOG_NEXT`).
 * Improved checking of impossible clauses with omitted arguments.
 * Improved interactive case splitting by recognising uninhabited types.
 * Fixed interactive case splitting to reject invalid generated clauses (#1849).
+* Fixed name clashes between local variables and pattern variables in `with`
+  clauses inside local blocks (#2983).
+* Fixed implicit bindings in local definitions (#2521).
+* Fixed weighted edit distance for empty strings (name suggestions)
+* Fixed generated names from record updates leaking into hole contexts
+  and being usable in source code (#3960).
 
 ### Building/Packaging changes
 
@@ -168,8 +179,14 @@ should target this file (`CHANGELOG_NEXT`).
 * `fromList` and `toList` for `Data.Vect` rewritten so that they are optimized away during codegen.
 * Reduced the fixities of `Data.Record` operators `:-:`, `:-` and `:+` to 0.
 * Added a fast path to the comparison functions for Data.Nat .
+* Deprecate `Language.Reflection.TT.showSep` in favour of `Data.String.joinBy`
 
 * On the Chez backend, `sleep`, `usleep`, `system`, `pclose` and `popen2Wait`
   no longer stop other threads while they wait. They were plain C calls, and a
   thread blocked in one made every other thread wait at its next garbage
   collection until the call returned.
+
+
+#### Contrib
+
+* Fixed wrong size computations of Data.Seq.

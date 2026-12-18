@@ -7,6 +7,7 @@ import Core.Value
 
 import public Data.List1
 import Data.SortedSet
+import Data.String
 
 import Libraries.Data.List.SizeOf
 import Libraries.Data.WithDefault
@@ -146,8 +147,8 @@ mutual
 
   public export
   data IFieldUpdate' : Type -> Type where
-       ISetField : (path : List String) -> RawImp' nm -> IFieldUpdate' nm
-       ISetFieldApp : (path : List String) -> RawImp' nm -> IFieldUpdate' nm
+       ISetField : (path : List Name) -> RawImp' nm -> IFieldUpdate' nm
+       ISetFieldApp : (path : List Name) -> RawImp' nm -> IFieldUpdate' nm
   %name IFieldUpdate' upd
 
   public export
@@ -182,7 +183,7 @@ mutual
          = "(%caselocal (" ++ show uname ++ " " ++ show iname
                ++ " " ++ show args ++ ") " ++ show sc ++ ")"
       show (IUpdate _ flds rec)
-         = "(%record " ++ showSep ", " (map show flds) ++ " " ++ show rec ++ ")"
+         = "(%record " ++ joinBy ", " (map show flds) ++ " " ++ show rec ++ ")"
       show (IApp fc f a)
          = "(" ++ show f ++ " " ++ show a ++ ")"
       show (INamedApp fc f n a)
@@ -194,7 +195,7 @@ mutual
       show (ISearch fc d)
          = "%search"
       show (IAlternative fc ty alts)
-         = "(|" ++ showSep "," (map show alts) ++ "|)"
+         = "(|" ++ joinBy "," (map show alts) ++ "|)"
       show (IRewrite _ rule tm)
          = "(%rewrite (" ++ show rule ++ ") (" ++ show tm ++ "))"
       show (ICoerced _ tm) = "(%coerced " ++ show tm ++ ")"
@@ -225,8 +226,8 @@ mutual
   export
   covering
   Show nm => Show (IFieldUpdate' nm) where
-    show (ISetField p val) = showSep "->" p ++ " = " ++ show val
-    show (ISetFieldApp p val) = showSep "->" p ++ " $= " ++ show val
+    show (ISetField p val) = joinBy "->" (map show p) ++ " = " ++ show val
+    show (ISetFieldApp p val) = joinBy "->" (map show p) ++ " $= " ++ show val
 
   public export
   FnOpt : Type
@@ -285,14 +286,14 @@ mutual
     show (Hint t) = "%hint " ++ show t
     show (GlobalHint t) = "%globalhint " ++ show t
     show ExternFn = "%extern"
-    show (ForeignFn cs) = "%foreign " ++ showSep " " (map show cs)
-    show (ForeignExport cs) = "%export " ++ showSep " " (map show cs)
+    show (ForeignFn cs) = "%foreign " ++ joinBy " " (map show cs)
+    show (ForeignExport cs) = "%export " ++ joinBy " " (map show cs)
     show Invertible = "%invertible"
     show (Totality Total) = "total"
     show (Totality CoveringOnly) = "covering"
     show (Totality PartialOK) = "partial"
     show Macro = "%macro"
-    show (SpecArgs ns) = "%spec " ++ showSep " " (map show ns)
+    show (SpecArgs ns) = "%spec " ++ joinBy " " (map show ns)
     show Terminating = "%terminating"
     show NoCoverage = "%nocoverage"
 
@@ -421,7 +422,7 @@ mutual
         = "record " ++ show header.name.val ++ " " ++ show header.val ++
           maybe "" (\rt => " : " ++ show rt) retTy ++
           " " ++ show body.name.val ++ "\n\t" ++
-          showSep "\n\t" (map show body.val) ++ "\n"
+          joinBy "\n\t" (map show body.val) ++ "\n"
 
   public export
   data WithFlag
@@ -521,14 +522,14 @@ mutual
     show (IDef _ n cs) = "(%def " ++ show n ++ " " ++ show cs ++ ")"
     show (IParameters _ ps ds)
         = "parameters " ++ show ps ++ "\n\t" ++
-          showSep "\n\t" (assert_total $ map show ds)
+          joinBy "\n\t" (assert_total $ map show ds)
     show (IRecord _ _ _ _ d) = show d.val
     show (IFail _ msg decls)
         = "fail" ++ maybe "" ((" " ++) . show) msg ++ "\n" ++
-          showSep "\n" (assert_total $ map (("  " ++) . show) decls)
+          joinBy "\n" (assert_total $ map (("  " ++) . show) decls)
     show (INamespace _ ns decls)
         = "namespace " ++ show ns ++
-          showSep "\n" (assert_total $ map show decls)
+          joinBy "\n" (assert_total $ map show decls)
     show (ITransform _ n lhs rhs)
         = "%transform " ++ show n ++ " " ++ show lhs ++ " ==> " ++ show rhs
     show (IRunElabDecl _ tm)
@@ -561,7 +562,7 @@ getFieldUpdateTerm (ISetFieldApp _ term) = term
 
 
 export
-getFieldUpdatePath : IFieldUpdate' nm -> List String
+getFieldUpdatePath : IFieldUpdate' nm -> List Name
 getFieldUpdatePath (ISetField    path _) = path
 getFieldUpdatePath (ISetFieldApp path _) = path
 
@@ -703,7 +704,7 @@ implicitsAs : {auto c : Ref Ctxt Defs} ->
 implicitsAs n defs ns tm
   = do let implicits = findIBinds tm
        log "declare.def.lhs.implicits" 30 $ "Found implicits: " ++ show implicits
-       setAs (map Just (ns ++ map (UN . Basic) implicits)) [] tm
+       setAs (map Just (map (UN . Basic) implicits)) [] tm
   where
     -- Takes the function application expression which is the lhs of a clause
     -- and decomposes it into the underlying function symbol and the variables

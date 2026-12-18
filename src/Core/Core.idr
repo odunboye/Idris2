@@ -6,6 +6,7 @@ import public Core.WithData
 
 import Data.List1
 import Data.SnocList
+import Data.String
 import Data.Vect
 
 import Libraries.Data.List01
@@ -134,10 +135,10 @@ data Error : Type where
      AllFailed : List (Maybe Name, Error) -> Error
      RecordTypeNeeded : {vars : _} ->
                         FC -> Env Term vars -> Error
-     DuplicatedRecordUpdatePath : FC -> List (List String) -> Error
-     NotRecordField : FC -> String -> Maybe Name -> Error
+     DuplicatedRecordUpdatePath : FC -> List (List Name) -> Error
+     NotRecordField : FC -> Name -> Maybe Name -> Error
      NotRecordType : FC -> Name -> Error
-     IncompatibleFieldUpdate : FC -> List String -> Error
+     IncompatibleFieldUpdate : FC -> List Name -> Error
      InvalidArgs : {vars : _} ->
                         FC -> Env Term vars -> List Name -> Term vars -> Error
      TryWithImplicits : {vars : _} ->
@@ -285,11 +286,11 @@ Show Error where
             case cov of
                  IsCovering => "Oh yes it is (Internal error!)"
                  MissingCases cs => "Missing cases:\n\t" ++
-                                           showSep "\n\t" (map show cs)
+                                           joinBy "\n\t" (map show cs)
                  NonCoveringCall ns => "Calls non covering function"
                                            ++ (case ns of
                                                    [fn] => " " ++ show fn
-                                                   _ => "s: " ++ showSep ", " (map show ns))
+                                                   _ => "s: " ++ joinBy ", " (map show ns))
 
   show (NotTotal fc n r)
        = show fc ++ ":" ++ show n ++ " is not total"
@@ -331,18 +332,18 @@ Show Error where
   show (DuplicatedRecordUpdatePath fc ps)
       = show fc ++ ":Duplicated record update paths: " ++ show ps
   show (NotRecordField fc fld Nothing)
-      = show fc ++ ":" ++ fld ++ " is not part of a record type"
+      = show fc ++ ":" ++ show fld ++ " is not part of a record type"
   show (NotRecordField fc fld (Just ty))
-      = show fc ++ ":Record type " ++ show ty ++ " has no field " ++ fld
+      = show fc ++ ":Record type " ++ show ty ++ " has no field " ++ show fld
   show (NotRecordType fc ty)
       = show fc ++ ":" ++ show ty ++ " is not a record type"
   show (IncompatibleFieldUpdate fc flds)
-      = show fc ++ ":Field update " ++ showSep "->" flds ++ " not compatible with other updates"
+      = show fc ++ ":Field update " ++ joinBy "->" (map show flds) ++ " not compatible with other updates"
   show (InvalidArgs fc env ns tm)
      = show fc ++ ":" ++ show ns ++ " are not valid arguments in " ++ show tm
   show (TryWithImplicits fc env imps)
      = show fc ++ ":Need to bind implicits "
-          ++ showSep "," (map (\x => show (fst x) ++ " : " ++ show (snd x)) imps)
+          ++ joinBy "," (map (\x => show (fst x) ++ " : " ++ show (snd x)) imps)
           ++ "\n(The front end should probably have done this for you. Please report!)"
   show (BadUnboundImplicit fc env n ty)
       = show fc ++ ":Can't bind name " ++ nameRoot n ++
@@ -409,7 +410,7 @@ Show Error where
   show (ModuleNotFound fc ns)
       = show fc ++ ":" ++ show ns ++ " not found"
   show (CyclicImports ns)
-      = "Module imports form a cycle: " ++ showSep " -> " (map show ns)
+      = "Module imports form a cycle: " ++ joinBy " -> " (map show ns)
   show ForceNeeded = "Internal error when resolving implicit laziness"
   show (InternalError str) = "INTERNAL ERROR: " ++ str
   show (UserError str) = "Error: " ++ str
@@ -446,7 +447,7 @@ Show Error where
   show (MaybeMisspelling err ns)
        = show err ++ "\nDid you mean" ++ case ns of
            (n ::: []) => ": " ++ n ++ "?"
-           _ => " any of: " ++ showSep ", " (map show (forget ns)) ++ "?"
+           _ => " any of: " ++ joinBy ", " (map show (forget ns)) ++ "?"
   show (WarningAsError w) = show w
   show (OperatorBindingMismatch fc (DeclaredFixity expected) actual opName rhs _)
        = show fc ++ ": Operator " ++ show opName ++ " is " ++ show expected
