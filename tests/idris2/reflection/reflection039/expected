@@ -1,4 +1,16 @@
 1/1: Building Typo (Typo.idr)
+Warning: Typo. was declared but never defined.
+
+Warning: Typo.someValue was declared but never defined.
+
+Typo:12:1--12:16
+ 08 | %runElab declare
+ 09 |   [ IClaim $ NoFC $ MkIClaimData MW Public [] $
+ 10 |       MkTy EmptyFC (NoFC (UN (Basic ""))) `(Nat) ]
+ 11 |
+ 12 | someValue : Nat
+      ^^^^^^^^^^^^^^^
+
 Error: No type declaration for Typo.someVale.
 
 Typo:13:1--13:13
